@@ -48,6 +48,18 @@ export function toWireResponse({ resourceLinks = [], ...response }: MCPResponse,
   return { ...response, content: [...response.content, ...resourceLinks] };
 }
 
+/**
+ * A call's userId as the tools compare it: a string, or undefined for no user. Nothing
+ * checks a call against its schema, so the ID can arrive as a number, which
+ * get_user_stats shows it as, and an empty or null one means it was left out.
+ */
+function optionalUserId(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "string") return value.trim() || undefined;
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return String(value);
+  throw new McpError(ErrorCode.InvalidParams, "userId must be a Plex account ID, such as \"1\"");
+}
+
 // Helper: wrap a handler to check mutative ops are enabled at runtime
 function guardMutativeOp(handler: ToolHandler): ToolHandler {
   return async (args: Record<string, unknown>, signal?: AbortSignal) => {
@@ -171,7 +183,7 @@ export function createPlexToolRegistry(tools: PlexTools, options: ToolRegistryOp
   registry.register("get_watch_history", (args) =>
     tools.getWatchHistory(
       (args.limit as number) || DEFAULT_LIMITS.watchHistory,
-      args.userId as string | undefined,
+      optionalUserId(args.userId),
       (args.mediaType as string) || "all"
     )
   );
@@ -208,7 +220,7 @@ export function createPlexToolRegistry(tools: PlexTools, options: ToolRegistryOp
   registry.register("get_recommendations", async (args) => {
     let qualityBias = 1.0;
     let traktWatchedTitles: Set<string> | undefined;
-    const userId = args.userId as string | undefined;
+    const userId = optionalUserId(args.userId);
     // The configured Trakt account is taken to be the server owner's, so another user's
     // recommendations must not inherit its ratings or watched movies.
     const forOwner = userId === undefined || userId === PLEX_OWNER_ACCOUNT_ID;
