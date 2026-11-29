@@ -95,13 +95,14 @@ class UnifiedMCPServer {
 }
 
 export async function main() {
-  const transport = await startServer(
+  const httpServer = await startServer(
     (transport) => UnifiedMCPServer.createServer(transport),
     "Plex MCP server (unified)"
   );
-  // Only HTTP keeps exports in the temp directory. The first sweep also clears
-  // what a server that was killed left there.
-  if (transport === "http") startExportSweeper();
+  // Only HTTP keeps exports in the temp directory, and only HTTP returns a
+  // server here. The first sweep also clears what a server that was killed
+  // left there.
+  if (httpServer) startExportSweeper();
 }
 
 main().catch((error) => {

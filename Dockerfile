@@ -19,6 +19,15 @@ FROM node:26-slim AS runtime
 
 ENV NODE_ENV=production
 
+# The server listens on 127.0.0.1 unless told otherwise. Inside a container that
+# address is the container's own loopback, which a published port cannot reach,
+# so the image listens on every container interface. Who can reach it is then
+# decided by how the port is published: use `-p 127.0.0.1:3000:3000`.
+# Change it with `-e MCP_HOST=<address>` (`::` adds IPv6). `--host` also wins
+# over this value, but arguments after the image name replace CMD, so it has to
+# be given as `--transport http --host <address>`.
+ENV MCP_HOST=0.0.0.0
+
 WORKDIR /app
 
 COPY package.json package-lock.json ./

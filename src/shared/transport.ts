@@ -10,7 +10,12 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import {
+  createServer,
+  type IncomingMessage,
+  type Server as HttpServer,
+  type ServerResponse,
+} from "node:http";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -450,11 +455,37 @@ export function createMcpRequestHandler(options: McpHandlerOptions) {
   };
 }
 
-function parseArgs(): { transport: TransportMode; port: number; mcpPath: string } {
-  const args = process.argv.slice(2);
+/**
+ * The address the HTTP transport listens on unless told otherwise.
+ *
+ * Loopback only: the endpoint has no authentication, so reaching it from
+ * another machine must be something the operator asks for (`--host` or
+ * `MCP_HOST`), never the default.
+ */
+export const DEFAULT_MCP_HOST = "127.0.0.1";
+
+/** True for addresses only this machine can reach. */
+export function isLoopbackHost(host: string): boolean {
+  const value = host.trim().toLowerCase();
+  return (
+    value === "localhost" || value === "::1" || /^(::ffff:)?127(\.\d{1,3}){3}$/.test(value)
+  );
+}
+
+/** Host and port as they appear in a URL: IPv6 addresses need brackets. */
+export function formatHostPort(host: string, port: number): string {
+  return host.includes(":") ? `[${host}]:${port}` : `${host}:${port}`;
+}
+
+export function parseArgs(
+  args: string[] = process.argv.slice(2),
+  env: NodeJS.ProcessEnv = process.env
+): { transport: TransportMode; port: number; mcpPath: string; host: string } {
   let transport: TransportMode = "stdio";
   let port = 3000;
   let mcpPath = DEFAULT_MCP_PATH;
+  let host = DEFAULT_MCP_HOST;
+  let hostFromFlag = false;
 
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--transport" && args[i + 1]) {
@@ -476,24 +507,47 @@ function parseArgs(): { transport: TransportMode; port: number; mcpPath: string 
       mcpPath = normalizeMcpPath(args[i + 1]);
       i++;
     }
+    if (args[i] === "--host" && args[i + 1]) {
+      const value = args[i + 1].trim();
+      // No address starts with a dash: this is the next flag, and taking it as
+      // the host would also swallow that flag (`--host --transport http`).
+      if (value.startsWith("-")) {
+        throw new Error(`Invalid host: ${value}`);
+      }
+      if (value) {
+        host = value;
+        hostFromFlag = true;
+      }
+      i++;
+    }
   }
 
-  if (process.env.MCP_PORT) {
-    const envPort = parseInt(process.env.MCP_PORT, 10);
+  if (env.MCP_PORT) {
+    const envPort = parseInt(env.MCP_PORT, 10);
     if (Number.isFinite(envPort) && envPort >= 1 && envPort <= 65535) {
       port = envPort;
     }
   }
 
-  if (process.env.MCP_PATH) {
-    mcpPath = normalizeMcpPath(process.env.MCP_PATH);
+  if (env.MCP_PATH) {
+    mcpPath = normalizeMcpPath(env.MCP_PATH);
   }
 
-  return { transport, port, mcpPath };
+  // Unlike MCP_PORT, MCP_HOST does not override the flag. The Docker image sets
+  // MCP_HOST=0.0.0.0, and an explicit `--host 127.0.0.1` must not be widened by
+  // a default the operator never typed. A blank value is ignored, so it cannot
+  // fall through to Node's default of every interface.
+  const envHost = env.MCP_HOST?.trim();
+  if (envHost && !hostFromFlag) {
+    host = envHost;
+  }
+
+  return { transport, port, mcpPath, host };
 }
 
 /**
- * Start the server on the transport selected by argv, and return that transport.
+ * Start the server on the transport selected by argv. Returns the HTTP server
+ * when the transport is HTTP, and undefined over stdio.
  *
  * Takes a factory rather than an instance: HTTP mode needs a fresh Server per
  * session, and only the caller knows how to build one. The factory is told
@@ -502,15 +556,15 @@ function parseArgs(): { transport: TransportMode; port: number; mcpPath: string 
 export async function startServer(
   buildServer: (transport: TransportMode) => Server,
   serverName: string
-): Promise<TransportMode> {
-  const { transport, port, mcpPath } = parseArgs();
+): Promise<HttpServer | undefined> {
+  const { transport, port, mcpPath, host } = parseArgs();
   const getServer = () => buildServer(transport);
 
   if (transport === "stdio") {
     // One process, one client, one session — no session tracking needed.
     await getServer().connect(new StdioServerTransport());
     console.error(`${serverName} running on stdio`);
-    return transport;
+    return undefined;
   }
 
   const store = new SessionStore({
@@ -529,8 +583,29 @@ export async function startServer(
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
 
-  httpServer.listen(port, () => {
-    console.error(`${serverName} running on http://localhost:${port}${mcpPath}`);
+  // Resolves once the socket is bound, so the log line can report the address
+  // the socket really has. A bind failure rejects instead of surfacing as an
+  // unhandled 'error' event.
+  await new Promise<void>((resolve, reject) => {
+    httpServer.once("error", reject);
+    httpServer.listen(port, host, () => {
+      httpServer.off("error", reject);
+      resolve();
+    });
   });
-  return transport;
+
+  // Report what was bound, not what was asked for: a name such as "localhost"
+  // can resolve to either 127.0.0.1 or ::1.
+  const bound = httpServer.address();
+  const boundHost = bound && typeof bound === "object" ? bound.address : host;
+  console.error(`${serverName} running on http://${formatHostPort(boundHost, port)}${mcpPath}`);
+  if (!isLoopbackHost(boundHost)) {
+    console.error(
+      `Warning: listening on ${boundHost}, which other machines may be able to reach. ` +
+        "This endpoint has no authentication: anyone who can connect can call every tool " +
+        "with your configured credentials. Publish the port to trusted hosts only, or put " +
+        "an authenticating proxy in front."
+    );
+  }
+  return httpServer;
 }
