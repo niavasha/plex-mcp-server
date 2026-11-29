@@ -108,6 +108,7 @@ export class PlexClient implements PlexAPIClient {
       },
       // XML even when JSON is asked for.
       responseType: "text",
+      timeout: plexApiTimeoutMs(),
     });
     for (const [, attributes] of String(response.data).matchAll(/<SharedServer\b([^>]*)>/g)) {
       if (xmlAttribute(attributes, "userID") === accountId) {
