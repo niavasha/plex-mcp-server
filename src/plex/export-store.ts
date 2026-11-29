@@ -288,7 +288,9 @@ export class ExportStore {
         return filePath;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT" || attempt > 1) throw error;
-        await this.sessionDir(dir);
+        // usableDir() replaces the missing directory on the next pass, and only for a
+        // session that is still open. Replacing it here gave a session that had closed
+        // meanwhile a new directory, which nothing removed.
       }
     }
   }
