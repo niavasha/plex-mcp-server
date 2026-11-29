@@ -83,11 +83,44 @@ docker run -d --name plex-mcp \
 ```
 
 The HTTP endpoint has no authentication of its own, and anyone who can reach
-it can call tools that use your Plex token. Keep it bound to `127.0.0.1` as
-above, or behind something that authenticates. Set `MCP_PORT` to listen on a
-different port, and `MCP_PATH` to serve MCP somewhere other than `/mcp` (for
-example `/plex/mcp` behind a reverse proxy). Outside Docker, the `--port` and
-`--path` flags do the same. The health check stays at `/health`.
+it can call tools that use your Plex token. Keep the port published on
+`127.0.0.1` as above, or put the server behind something that authenticates.
+Publishing it as `-p 3000:3000` opens it to every machine that can reach the
+Docker host.
+
+Outside Docker, `--transport http` listens on `127.0.0.1` only, so other
+machines cannot connect. To accept connections from elsewhere, set `MCP_HOST`
+(or pass `--host`) to the address to listen on: `0.0.0.0` for every IPv4
+interface, or `::` for IPv6 as well. If both are given, `--host` wins. Give
+an address rather than a name: `localhost` can resolve to the IPv6 address
+`::1` alone, and then `127.0.0.1` is refused.
+Whenever the server listens on an address other machines can reach, it prints
+a warning at startup.
+
+The Docker image sets `MCP_HOST=0.0.0.0` itself, because a published port
+cannot reach a container's loopback address. It therefore prints that warning
+on every start, including when the port is published on `127.0.0.1` only: the
+server cannot see how its port was published. The image listens on IPv4 only;
+on an IPv6-only network, run it with `-e MCP_HOST=::`.
+
+Publishing the port on `127.0.0.1` limits who can connect through the Docker
+host. It does not limit anything that shares a network with the container:
+
+- Other containers on the same Docker or Compose network can connect to port
+  3000 directly, whether or not the port is published.
+- With `--network host`, Docker ignores `-p` and the server listens on the
+  host's own interfaces. Run it with `-e MCP_HOST=127.0.0.1` to keep it local.
+- A container that shares this one's network, such as a VPN sidecar, makes
+  the server reachable by everything on that network.
+- In Kubernetes, any pod can connect unless a network policy prevents it.
+
+Give the server a network of its own, or put an authenticating proxy in
+front, if any of those apply.
+
+Set `MCP_PORT` to listen on a different port, and `MCP_PATH` to serve MCP
+somewhere other than `/mcp` (for example `/plex/mcp` behind a reverse proxy).
+Outside Docker, the `--port` and `--path` flags do the same. The health check
+stays at `/health`.
 
 For an MCP client that launches the server itself over stdio, override the
 command. `--no-healthcheck` turns off the image's HTTP health check, which a
