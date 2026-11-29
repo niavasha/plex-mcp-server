@@ -53,6 +53,18 @@ function throwIfExportCancelled(signal: AbortSignal | undefined): void {
   }
 }
 
+/**
+ * The HTTP status a failed request was answered with, or undefined when it got no answer
+ * (no connection, a timeout). axios puts it on the error's response; an error that carries
+ * only axios's message, "Request failed with status code 401", is read from that.
+ */
+function httpStatusOf(error: unknown): number | undefined {
+  const status = (error as { response?: { status?: unknown } } | undefined)?.response?.status;
+  if (typeof status === "number") return status;
+  const fromMessage = error instanceof Error ? error.message.match(/\bstatus code (\d{3})\b/) : null;
+  return fromMessage ? Number(fromMessage[1]) : undefined;
+}
+
 /** Helper: wrap a JSON value as an MCP text response */
 function jsonResponse(data: unknown): MCPResponse {
   return { content: [{ type: "text", text: formatToolPayload(data, 2) }] };
@@ -2099,9 +2111,18 @@ export class PlexTools {
     try {
       token = await this.client.getAccountServerToken(machineIdentifier, accountId);
     } catch (error) {
+      const reason = this.getErrorMessage(error);
+      // Only a refusal says anything about whose token this is. An outage, a rate limit or
+      // a failed connection would send the owner looking for a token problem.
+      const status = httpStatusOf(error);
+      if (status !== 401 && status !== 403) {
+        throw new Error(
+          `Cannot read account ${accountId}'s watch state: the plex.tv lookup of this server's users failed: ${reason}`
+        );
+      }
       throw new Error(
         `Cannot read account ${accountId}'s watch state: plex.tv lists this server's users only to the server owner's token, ` +
-          `so a non-owner PLEX_TOKEN cannot specify userId; omit it to use PLEX_TOKEN's own account: ${this.getErrorMessage(error)}`
+          `so a non-owner PLEX_TOKEN cannot specify userId; omit it to use PLEX_TOKEN's own account: ${reason}`
       );
     }
     if (token) {
