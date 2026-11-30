@@ -41,7 +41,7 @@ In v1.1.0, the three separate server entry points have been merged into a single
 
 The old binaries (`build/index.js`, `build/plex-trakt-server.js`, `build/plex-arr-server.js`) still exist and work. They emit a deprecation warning to stderr and then run the unified server.
 
-They will be removed in v2.0.0.
+They are still included in 2.x. They are deprecated and may be removed in a future major release.
 
 ## What You Gain
 
