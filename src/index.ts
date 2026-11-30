@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // DEPRECATED: Use plex-mcp-server instead (unified server with all tools).
-// This shim exists for backward compatibility and will be removed in v2.0.0.
+// This shim exists for backward compatibility and may be removed in a future major release.
 
 console.error(
   "[plex-mcp-server] The standalone Plex binary is deprecated. " +
