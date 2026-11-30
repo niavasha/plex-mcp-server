@@ -19,7 +19,6 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-* follow-ups from the reviews of [#249](https://github.com/niavasha/plex-mcp-server/issues/249) and [#251](https://github.com/niavasha/plex-mcp-server/issues/251) ([ad546be](https://github.com/niavasha/plex-mcp-server/commit/ad546be6af5c4a51edd3589a4935788f846ab1a6))
 * **http:** keep a session alive while one of its requests runs ([5322fbc](https://github.com/niavasha/plex-mcp-server/commit/5322fbc46c55957d909b4e0f99157348e34785f1)), closes [#246](https://github.com/niavasha/plex-mcp-server/issues/246)
 * listen on 127.0.0.1 by default over HTTP ([4ea9341](https://github.com/niavasha/plex-mcp-server/commit/4ea934191ca7733cb22dcf9e9cd527f13e8c50e9))
 * move resource links into the result for every tool ([7b1756a](https://github.com/niavasha/plex-mcp-server/commit/7b1756a409112f1e405e3ecfe13d2a04cc45b030)), closes [#246](https://github.com/niavasha/plex-mcp-server/issues/246)
@@ -29,6 +28,7 @@ All notable changes to this project will be documented in this file.
 * **plex:** give each export a random 32-character file name ([d6ce761](https://github.com/niavasha/plex-mcp-server/commit/d6ce761e909802149e34934688294a1eac36362b)), closes [#246](https://github.com/niavasha/plex-mcp-server/issues/246)
 * **plex:** keep the server's file paths out of export errors sent over HTTP ([86f5124](https://github.com/niavasha/plex-mcp-server/commit/86f51246f083a9f31a4d79c0fda301a338b1a6df))
 * **plex:** leave no export directory behind when a session closes during reserve() ([ffe75e3](https://github.com/niavasha/plex-mcp-server/commit/ffe75e38b73c669e82eccd2eae0993213dc99641))
+* **plex:** read the watch history fallback as the requested user ([95c65bd](https://github.com/niavasha/plex-mcp-server/commit/95c65bd676c53247ffa4699817fa025274422292)), closes [#247](https://github.com/niavasha/plex-mcp-server/issues/247)
 * **plex:** report the real cause when a library export fails ([0432b1b](https://github.com/niavasha/plex-mcp-server/commit/0432b1b7365959777b61f913cea1ec1b0bcdd5a0)), closes [#246](https://github.com/niavasha/plex-mcp-server/issues/246)
 * **plex:** say a failed plex.tv lookup failed, not that the token is not the owner's ([c2434fa](https://github.com/niavasha/plex-mcp-server/commit/c2434faf102be4577d3e7f260c1e0ea0feb49dd4))
 * **plex:** stop a cancelled export, aborting the page in flight ([92ad0c6](https://github.com/niavasha/plex-mcp-server/commit/92ad0c6f23bc2a82848c0e941230cfa14ce08f16))
