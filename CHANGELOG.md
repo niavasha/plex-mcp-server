@@ -2,6 +2,50 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.0.0](https://github.com/niavasha/plex-mcp-server/compare/v1.9.3...v2.0.0) (2026-11-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* with --transport http the server now accepts connections from the same machine only. To accept connections from other machines, set MCP_HOST (or pass --host) to the address to listen on, for example 0.0.0.0. The Docker image still listens on every container interface, so publish its port on 127.0.0.1 or put an authenticating proxy in front.
+
+### Added
+
+* **plex:** cap a session's exports at PLEX_EXPORT_MAX_BYTES, 256 KiB by default ([f2d1bef](https://github.com/niavasha/plex-mcp-server/commit/f2d1befcb4f8f4ff23be4f26148eab156b19597d)), closes [#246](https://github.com/niavasha/plex-mcp-server/issues/246)
+* **plex:** make the export page timeout configurable with PLEX_EXPORT_TIMEOUT_SECONDS ([3cb4a8a](https://github.com/niavasha/plex-mcp-server/commit/3cb4a8a090b355204b25b90110ca6f1f44777439))
+* **plex:** remove exports older than PLEX_EXPORT_MAX_AGE_SECONDS, 7 days by default, including those left by a killed process ([daf9c53](https://github.com/niavasha/plex-mcp-server/commit/daf9c53ba7db64b84a356aebb2f342b7393eb951)), closes [#246](https://github.com/niavasha/plex-mcp-server/issues/246)
+* **plex:** time out Plex requests after PLEX_API_TIMEOUT_SECONDS, 120 by default ([224842c](https://github.com/niavasha/plex-mcp-server/commit/224842c8034df1fe0e87cffc7ebb5196c1307fbb))
+
+
+### Fixed
+
+* follow-ups from the reviews of [#249](https://github.com/niavasha/plex-mcp-server/issues/249) and [#251](https://github.com/niavasha/plex-mcp-server/issues/251) ([ad546be](https://github.com/niavasha/plex-mcp-server/commit/ad546be6af5c4a51edd3589a4935788f846ab1a6))
+* **http:** keep a session alive while one of its requests runs ([5322fbc](https://github.com/niavasha/plex-mcp-server/commit/5322fbc46c55957d909b4e0f99157348e34785f1)), closes [#246](https://github.com/niavasha/plex-mcp-server/issues/246)
+* listen on 127.0.0.1 by default over HTTP ([4ea9341](https://github.com/niavasha/plex-mcp-server/commit/4ea934191ca7733cb22dcf9e9cd527f13e8c50e9))
+* move resource links into the result for every tool ([7b1756a](https://github.com/niavasha/plex-mcp-server/commit/7b1756a409112f1e405e3ecfe13d2a04cc45b030)), closes [#246](https://github.com/niavasha/plex-mcp-server/issues/246)
+* **plex:** accept a userId sent as a number, and an empty one as none ([d57e0f7](https://github.com/niavasha/plex-mcp-server/commit/d57e0f7dff4669a00724f65c9d26f3c6b13f8046))
+* **plex:** address review of export limits ([0555325](https://github.com/niavasha/plex-mcp-server/commit/0555325f21a6c72a07d5d1a27e1cb4a4897204bb))
+* **plex:** build per-user recommendations from the user's own watch state ([c1fb759](https://github.com/niavasha/plex-mcp-server/commit/c1fb759f34bc86d8714173de090f5091909e0b0f))
+* **plex:** give each export a random 32-character file name ([d6ce761](https://github.com/niavasha/plex-mcp-server/commit/d6ce761e909802149e34934688294a1eac36362b)), closes [#246](https://github.com/niavasha/plex-mcp-server/issues/246)
+* **plex:** keep the server's file paths out of export errors sent over HTTP ([86f5124](https://github.com/niavasha/plex-mcp-server/commit/86f51246f083a9f31a4d79c0fda301a338b1a6df))
+* **plex:** leave no export directory behind when a session closes during reserve() ([ffe75e3](https://github.com/niavasha/plex-mcp-server/commit/ffe75e38b73c669e82eccd2eae0993213dc99641))
+* **plex:** report the real cause when a library export fails ([0432b1b](https://github.com/niavasha/plex-mcp-server/commit/0432b1b7365959777b61f913cea1ec1b0bcdd5a0)), closes [#246](https://github.com/niavasha/plex-mcp-server/issues/246)
+* **plex:** say a failed plex.tv lookup failed, not that the token is not the owner's ([c2434fa](https://github.com/niavasha/plex-mcp-server/commit/c2434faf102be4577d3e7f260c1e0ea0feb49dd4))
+* **plex:** stop a cancelled export, aborting the page in flight ([92ad0c6](https://github.com/niavasha/plex-mcp-server/commit/92ad0c6f23bc2a82848c0e941230cfa14ce08f16))
+* **plex:** time out the plex.tv lookup of a server's users ([7a4e655](https://github.com/niavasha/plex-mcp-server/commit/7a4e65541c837b928cfcc94ef452ea57d01b2197))
+* **plex:** wait for each export sweep to finish before scheduling the next ([fdab205](https://github.com/niavasha/plex-mcp-server/commit/fdab2052aa26216742b60e5f980301d6bebf689f))
+* send resource links only to clients on protocol 2025-06-18 or later ([2ed484f](https://github.com/niavasha/plex-mcp-server/commit/2ed484f62827ee5c8dc97fe9b52d466c24a59997)), closes [#246](https://github.com/niavasha/plex-mcp-server/issues/246)
+* start the server once from the deprecated binaries ([48f30d5](https://github.com/niavasha/plex-mcp-server/commit/48f30d58f53c7e2854f4dee02fde1491fb24be0a))
+* **transport:** answer a closed session's open POSTs with 404 instead of leaving them open ([685bbae](https://github.com/niavasha/plex-mcp-server/commit/685bbae45f5b6a6c6447b2f55d555c862227e342))
+* **transport:** let a session expire once its running requests are cancelled ([b5c0f37](https://github.com/niavasha/plex-mcp-server/commit/b5c0f3702baf65ec74f08c6602de48b92accc00e))
+
+
+### Documentation
+
+* note that PLEX_EXPORT_MAX_BYTES also bounds memory per resource read ([6182283](https://github.com/niavasha/plex-mcp-server/commit/6182283f204b216799df272252147f66fe82000d)), closes [#246](https://github.com/niavasha/plex-mcp-server/issues/246)
+* **plex:** cite Plex's documentation for the owner account ID ([ce1cc1d](https://github.com/niavasha/plex-mcp-server/commit/ce1cc1d6afe05cd99dc90f856782be60836de7df))
+* **plex:** say what really aborts a tool call's signal ([2c54f06](https://github.com/niavasha/plex-mcp-server/commit/2c54f06a06bee848cc2f6b13161388d06d0841a3))
+
 ## [1.9.3](https://github.com/niavasha/plex-mcp-server/compare/v1.9.2...v1.9.3) (2026-11-27)
 
 
