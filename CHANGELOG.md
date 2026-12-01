@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.0.1](https://github.com/niavasha/plex-mcp-server/compare/v2.0.0...v2.0.1) (2026-11-30)
+
+
+### Documentation
+
+* stop promising the deprecated binaries go away in v2.0.0 ([da5e944](https://github.com/niavasha/plex-mcp-server/commit/da5e94400c21cbbdc8391e52bf296537ee0150ca))
+* stop promising the deprecated binaries go away in v2.0.0 ([d8572b4](https://github.com/niavasha/plex-mcp-server/commit/d8572b4aaea014700c957ee8dbcf6fb1161128e4))
+
 ## [2.0.0](https://github.com/niavasha/plex-mcp-server/compare/v1.9.3...v2.0.0) (2026-11-30)
 
 
