@@ -10,9 +10,9 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ErrorCode, McpError, ResourceListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import {
+  EXPORT_PART_STALE_MS,
   ExportStore,
   exportHeartbeatIntervalMs,
-  exportPartStaleMs,
   registerExportResources,
   startExportHeartbeat,
   sweepExpiredExports,
@@ -482,6 +482,21 @@ describe("export lifetime", () => {
     }
   });
 
+  it("clamps the lifetime to 30 days", () => {
+    const saved = process.env.PLEX_EXPORT_MAX_AGE_SECONDS;
+    const lifetime = (value: string) => {
+      process.env.PLEX_EXPORT_MAX_AGE_SECONDS = value;
+      return new ExportStore().maxAgeMs;
+    };
+    try {
+      expect(lifetime(String(30 * 24 * 60 * 60))).toBe(30 * DAY_MS);
+      expect(lifetime("99999999999")).toBe(30 * DAY_MS);
+    } finally {
+      if (saved === undefined) delete process.env.PLEX_EXPORT_MAX_AGE_SECONDS;
+      else process.env.PLEX_EXPORT_MAX_AGE_SECONDS = saved;
+    }
+  });
+
   it("a store forgets and deletes an export once it is older than the lifetime", async () => {
     let clock = NOW;
     const store = new ExportStore({ root: dir, maxAgeMs: 7 * DAY_MS, now: () => clock });
@@ -674,6 +689,18 @@ describe("export lifetime", () => {
       expect(await exists(file)).toBe(false);
     });
 
+    it("clamps a declared lifetime to 30 days", async () => {
+      const expired = path.join(dir, "plex-mcp-exports-99999999999-dddddd", "session-a", "old.json");
+      const kept = path.join(dir, "plex-mcp-exports-99999999999-dddddd", "session-a", "kept.json");
+      await writeAged(expired, 31);
+      await writeAged(kept, 29);
+
+      await sweepExpiredExports({ dir, maxAgeMs: 60_000, now: () => NOW });
+
+      expect(await exists(expired)).toBe(false);
+      expect(await exists(kept)).toBe(true);
+    });
+
     it("uses its own lifetime for a directory that declares none", async () => {
       const file = path.join(dir, "plex-mcp-exports-cccccc", "session-a", "old.json");
       await writeAged(file, 2 * MINUTE_DAYS);
@@ -683,13 +710,19 @@ describe("export lifetime", () => {
       expect(await exists(file)).toBe(false);
     });
 
-    it("names the process directory after the lifetime the server uses", async () => {
+    it.each([
+      ["90", "90"],
+      ["99999999999", String(30 * 24 * 60 * 60)],
+    ])("names the process directory after the lifetime the server uses (%s)", async (setting, declared) => {
       const saved = process.env.PLEX_EXPORT_MAX_AGE_SECONDS;
-      process.env.PLEX_EXPORT_MAX_AGE_SECONDS = "90";
-      const store = new ExportStore();
+      process.env.PLEX_EXPORT_MAX_AGE_SECONDS = setting;
+      // The process directory is made once per module instance, with the setting of that moment.
+      vi.resetModules();
+      const fresh = await import("../plex/export-store.js");
+      const store = new fresh.ExportStore();
       try {
         const root = path.dirname(path.dirname(await store.reserve("a.json")));
-        expect(path.basename(root)).toMatch(/^plex-mcp-exports-90-[A-Za-z0-9]{6}$/);
+        expect(path.basename(root)).toMatch(new RegExp(`^plex-mcp-exports-${declared}-[A-Za-z0-9]{6}$`));
       } finally {
         await store.dispose();
         if (saved === undefined) delete process.env.PLEX_EXPORT_MAX_AGE_SECONDS;
@@ -856,15 +889,17 @@ describe("export lifetime", () => {
       expect((await stat(reserved)).mtimeMs).toBeLessThan(Date.now() - 60_000);
     });
 
-    it("beats twice per page wait, and goes stale after ten beats, whatever the page timeout is", () => {
+    it("beats twice per page wait, but at least every tenth of the stale time", () => {
       const saved = process.env.PLEX_EXPORT_TIMEOUT_SECONDS;
       try {
+        expect(EXPORT_PART_STALE_MS).toBe(300_000);
         delete process.env.PLEX_EXPORT_TIMEOUT_SECONDS;
         expect(exportHeartbeatIntervalMs()).toBe(30_000);
-        expect(exportPartStaleMs()).toBe(300_000);
+        process.env.PLEX_EXPORT_TIMEOUT_SECONDS = "20";
+        expect(exportHeartbeatIntervalMs()).toBe(10_000);
+        // A page timeout longer than the stale time allows cannot slow the heartbeat down.
         process.env.PLEX_EXPORT_TIMEOUT_SECONDS = "600";
-        expect(exportHeartbeatIntervalMs()).toBe(300_000);
-        expect(exportPartStaleMs()).toBe(3_000_000);
+        expect(exportHeartbeatIntervalMs()).toBe(30_000);
       } finally {
         if (saved === undefined) delete process.env.PLEX_EXPORT_TIMEOUT_SECONDS;
         else process.env.PLEX_EXPORT_TIMEOUT_SECONDS = saved;

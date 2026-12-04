@@ -138,10 +138,11 @@ roughly 130 bytes for a movie or a track, 180 for a show and 270 for an
 episode, depending on the length of its titles. The default therefore holds
 about 2,000 movies or tracks, 1,400 shows or 950 episodes; raise it if your
 libraries are larger. Exports are deleted when their session ends. After
-`PLEX_EXPORT_MAX_AGE_SECONDS` (default 604800, which is 7 days) an export is
-no longer served, and its file is deleted within the hour. That also covers
-exports left behind by a server that was killed: the HTTP server removes them
-when it starts and then checks every hour.
+`PLEX_EXPORT_MAX_AGE_SECONDS` (default 604800, which is 7 days; at most
+2592000, which is 30 days) an export is no longer served, and its file is
+deleted within the hour. That also covers exports left behind by a server that
+was killed: the HTTP server removes them when it starts and then checks every
+hour, each by the lifetime of the server that wrote it.
 
 For an MCP client that launches the server itself over stdio, override the
 command. `--no-healthcheck` turns off the image's HTTP health check, which a

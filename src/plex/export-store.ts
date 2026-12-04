@@ -13,10 +13,10 @@
  * sees a partial one and a sweeper can tell an export still being written from a
  * finished one. The writer touches the ".part" file while it works.
  *
- * An export older than PLEX_EXPORT_MAX_AGE_SECONDS is no longer listed or served. The
- * store deletes its file the next time the session lists, reads or publishes exports,
- * and startExportSweeper() deletes the rest within an hour, including those a killed
- * process left. Stdio exports under ./exports are not swept.
+ * An export older than PLEX_EXPORT_MAX_AGE_SECONDS (at most 30 days) is no longer listed
+ * or served. The store deletes its file the next time the session lists, reads or
+ * publishes exports, and startExportSweeper() deletes the rest within an hour, including
+ * those a killed process left. Stdio exports under ./exports are not swept.
  */
 
 import { randomInt } from "node:crypto";
@@ -45,6 +45,8 @@ export const DEFAULT_EXPORT_MAX_BYTES = 256 * 1024;
 export const EXPORT_MAX_AGE_ENV_VAR = "PLEX_EXPORT_MAX_AGE_SECONDS";
 /** How long an export is kept unless PLEX_EXPORT_MAX_AGE_SECONDS says otherwise. */
 export const DEFAULT_EXPORT_MAX_AGE_SECONDS = 7 * 24 * 60 * 60;
+/** The longest PLEX_EXPORT_MAX_AGE_SECONDS can make an export live. A larger value counts as this. */
+export const MAX_EXPORT_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 
 /** The longest the sweeper waits between runs. */
 const SWEEP_INTERVAL_MS = 60 * 60 * 1000;
@@ -60,34 +62,44 @@ const PROCESS_ROOT_PREFIX = "plex-mcp-exports-";
  */
 const PROCESS_ROOT_LIFETIME = new RegExp(`^${PROCESS_ROOT_PREFIX}(\\d+)-`);
 
-/** The lifetime in milliseconds a process directory's name declares, if it declares one. */
+/**
+ * The lifetime in milliseconds a process directory's name declares, if it declares one.
+ * Clamped like the setting it comes from, because anyone who can write to the temp
+ * directory can name a directory.
+ */
 function declaredMaxAgeMs(dirName: string): number | undefined {
   const seconds = Number(PROCESS_ROOT_LIFETIME.exec(dirName)?.[1]);
-  return Number.isSafeInteger(seconds) && seconds > 0 ? seconds * 1000 : undefined;
+  if (!Number.isSafeInteger(seconds) || seconds <= 0) return undefined;
+  return Math.min(seconds, MAX_EXPORT_MAX_AGE_SECONDS) * 1000;
 }
 
 /** An export is written to its name plus this, and renamed to its name when complete. */
 const PART_SUFFIX = ".part";
 
 /**
- * How often the server touches an export it is still writing: twice per page wait, so
- * every wait for a page, which can last up to the page timeout, sees at least one touch.
+ * A file still being written whose last write or touch is older than this belongs to a
+ * server that died. A sweeper cannot know the page timeout of the server that wrote the
+ * file, so this is a constant, and the heartbeat is never slower than a tenth of it.
  */
-export function exportHeartbeatIntervalMs(): number {
-  return exportPageTimeoutMs() / 2;
-}
+export const EXPORT_PART_STALE_MS = 5 * 60 * 1000;
+
+/** The slowest the server touches an export it is still writing. */
+const MAX_HEARTBEAT_INTERVAL_MS = EXPORT_PART_STALE_MS / 10;
 
 /**
- * A file still being written whose last write or touch is older than this belongs to a
- * server that died: ten heartbeats, so a live export never looks like one. Read from this
- * process's page timeout, so it assumes the server that wrote the file uses the same one.
+ * How often the server touches an export it is still writing: twice per page wait, so
+ * every wait for a page, which can last up to the page timeout, sees at least one touch,
+ * and never slower than MAX_HEARTBEAT_INTERVAL_MS, so a sweeper with another page
+ * timeout does not take a live export for a dead one.
  */
-export function exportPartStaleMs(): number {
-  return 10 * exportHeartbeatIntervalMs();
+export function exportHeartbeatIntervalMs(): number {
+  return Math.min(exportPageTimeoutMs() / 2, MAX_HEARTBEAT_INTERVAL_MS);
 }
 
+/** How long an export is kept, from PLEX_EXPORT_MAX_AGE_SECONDS. */
 function exportMaxAgeMs(): number {
-  return positiveIntFromEnv(EXPORT_MAX_AGE_ENV_VAR, DEFAULT_EXPORT_MAX_AGE_SECONDS) * 1000;
+  const seconds = positiveIntFromEnv(EXPORT_MAX_AGE_ENV_VAR, DEFAULT_EXPORT_MAX_AGE_SECONDS);
+  return Math.min(seconds, MAX_EXPORT_MAX_AGE_SECONDS) * 1000;
 }
 
 /**
@@ -533,7 +545,7 @@ export interface ExportSweepOptions {
  * does not delete the exports of one with a long lifetime. Sweepers may run at the same
  * time: an entry another sweeper already removed counts as removed. A file still being
  * written (".part") is deleted only when it has not been touched for
- * exportPartStaleMs(), which means its server died. rmdir removes only an empty
+ * EXPORT_PART_STALE_MS, which means its server died. rmdir removes only an empty
  * directory, and reserve() creates an export's file before the export writes it, so a
  * file another server is writing at that moment is never lost. An entry that cannot be
  * removed is logged and skipped, so it does not keep the rest from being swept.
@@ -565,7 +577,7 @@ async function sweepDir(dir: string, maxAgeMs: number, now: number): Promise<voi
     } else if (
       entryInfo.isFile() &&
       // A file still being written is kept fresh by its server, whatever the lifetime is.
-      isExpired(entryInfo.mtimeMs, name.endsWith(PART_SUFFIX) ? exportPartStaleMs() : maxAgeMs, now)
+      isExpired(entryInfo.mtimeMs, name.endsWith(PART_SUFFIX) ? EXPORT_PART_STALE_MS : maxAgeMs, now)
     ) {
       await rm(entry, { force: true }).catch((error) => {
         console.error(`Failed to remove expired export ${entry}:`, error);
