@@ -52,6 +52,20 @@ const SWEEP_INTERVAL_MS = 60 * 60 * 1000;
 /** Every process's export directory in the temp directory starts with this. */
 const PROCESS_ROOT_PREFIX = "plex-mcp-exports-";
 
+/**
+ * A process directory is named PROCESS_ROOT_PREFIX, the export lifetime in seconds that
+ * its server uses, "-", and mkdtemp's random suffix. Any server's sweeper judges the
+ * directory by that lifetime, not by its own, so a server with a short lifetime does not
+ * delete the exports of one with a long lifetime.
+ */
+const PROCESS_ROOT_LIFETIME = new RegExp(`^${PROCESS_ROOT_PREFIX}(\\d+)-`);
+
+/** The lifetime in milliseconds a process directory's name declares, if it declares one. */
+function declaredMaxAgeMs(dirName: string): number | undefined {
+  const seconds = Number(PROCESS_ROOT_LIFETIME.exec(dirName)?.[1]);
+  return Number.isSafeInteger(seconds) && seconds > 0 ? seconds * 1000 : undefined;
+}
+
 /** An export is written to its name plus this, and renamed to its name when complete. */
 const PART_SUFFIX = ".part";
 
@@ -178,7 +192,7 @@ const liveSessionDirs = new Set<string>();
  * does not add listeners.
  */
 function getProcessRoot(): Promise<string> {
-  processRoot ??= mkdtemp(path.join(tmpdir(), PROCESS_ROOT_PREFIX)).then(
+  processRoot ??= mkdtemp(path.join(tmpdir(), `${PROCESS_ROOT_PREFIX}${exportMaxAgeMs() / 1000}-`)).then(
     (dir) => {
       createdRoots.add(dir);
       if (!exitHandlerRegistered) {
@@ -506,7 +520,7 @@ export class ExportStore {
 export interface ExportSweepOptions {
   /** Directory holding the process directories. Defaults to the system temp directory. */
   dir?: string;
-  /** Defaults to PLEX_EXPORT_MAX_AGE_SECONDS. */
+  /** For a directory whose name declares no lifetime. Defaults to PLEX_EXPORT_MAX_AGE_SECONDS. */
   maxAgeMs?: number;
   now?: () => number;
 }
@@ -514,8 +528,11 @@ export interface ExportSweepOptions {
 /**
  * Deletes export files past their lifetime from every export directory of this user,
  * this process's and those left by others, killed ones included, then the directories
- * that are old and left empty, except this process's live session directories. A file
- * still being written (".part") is deleted only when it has not been touched for
+ * that are old and left empty, except this process's live session directories. A
+ * directory's lifetime is the one its name declares, so a server with a short lifetime
+ * does not delete the exports of one with a long lifetime. Sweepers may run at the same
+ * time: an entry another sweeper already removed counts as removed. A file still being
+ * written (".part") is deleted only when it has not been touched for
  * exportPartStaleMs(), which means its server died. rmdir removes only an empty
  * directory, and reserve() creates an export's file before the export writes it, so a
  * file another server is writing at that moment is never lost. An entry that cannot be
@@ -527,7 +544,8 @@ export async function sweepExpiredExports(options: ExportSweepOptions = {}): Pro
   const now = (options.now ?? Date.now)();
   for (const name of await readdir(dir)) {
     if (name.startsWith(PROCESS_ROOT_PREFIX)) {
-      await sweepEntry(path.join(dir, name), maxAgeMs, now);
+      // The server that made the directory decides how long its exports live.
+      await sweepEntry(path.join(dir, name), declaredMaxAgeMs(name) ?? maxAgeMs, now);
     }
   }
 }

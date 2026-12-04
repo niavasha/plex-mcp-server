@@ -652,6 +652,142 @@ describe("export lifetime", () => {
     expect(await exists(path.join(outside, "old.json"))).toBe(true);
   });
 
+  // #258 (a): a sweep with a short lifetime deleted another server's two-minute-old export.
+  describe("a sweeper judges a directory by the lifetime its name declares", () => {
+    const MINUTE_DAYS = 1 / (24 * 60);
+
+    it("keeps another server's export that is still within that server's longer lifetime", async () => {
+      const file = path.join(dir, "plex-mcp-exports-604800-aaaaaa", "session-a", "kept.json");
+      await writeAged(file, 2 * MINUTE_DAYS);
+
+      await sweepExpiredExports({ dir, maxAgeMs: 60_000, now: () => NOW });
+
+      expect(await exists(file)).toBe(true);
+    });
+
+    it("deletes an export past the declared lifetime, even when the sweeper's own is longer", async () => {
+      const file = path.join(dir, "plex-mcp-exports-60-bbbbbb", "session-a", "old.json");
+      await writeAged(file, 2 * MINUTE_DAYS);
+
+      await sweepExpiredExports({ dir, maxAgeMs: 7 * DAY_MS, now: () => NOW });
+
+      expect(await exists(file)).toBe(false);
+    });
+
+    it("uses its own lifetime for a directory that declares none", async () => {
+      const file = path.join(dir, "plex-mcp-exports-cccccc", "session-a", "old.json");
+      await writeAged(file, 2 * MINUTE_DAYS);
+
+      await sweepExpiredExports({ dir, maxAgeMs: 60_000, now: () => NOW });
+
+      expect(await exists(file)).toBe(false);
+    });
+
+    it("names the process directory after the lifetime the server uses", async () => {
+      const saved = process.env.PLEX_EXPORT_MAX_AGE_SECONDS;
+      process.env.PLEX_EXPORT_MAX_AGE_SECONDS = "90";
+      const store = new ExportStore();
+      try {
+        const root = path.dirname(path.dirname(await store.reserve("a.json")));
+        expect(path.basename(root)).toMatch(/^plex-mcp-exports-90-[A-Za-z0-9]{6}$/);
+      } finally {
+        await store.dispose();
+        if (saved === undefined) delete process.env.PLEX_EXPORT_MAX_AGE_SECONDS;
+        else process.env.PLEX_EXPORT_MAX_AGE_SECONDS = saved;
+      }
+    });
+  });
+
+  // Several servers on one machine can sweep the same temp directory in the same moment.
+  describe("sweepers that run at the same time", () => {
+    const MINUTE_DAYS = 1 / (24 * 60);
+    const sweepAt = (maxAgeMs: number) => sweepExpiredExports({ dir, maxAgeMs, now: () => NOW });
+
+    it("each keep what the owning server still serves, whichever lifetime the sweeper has", async () => {
+      const long = path.join(dir, "plex-mcp-exports-604800-aaaaaa", "session-a", "long.json");
+      const short = path.join(dir, "plex-mcp-exports-60-bbbbbb", "session-a", "short.json");
+      await writeAged(long, 2 * MINUTE_DAYS);
+      await writeAged(short, 2 * MINUTE_DAYS);
+
+      await Promise.all([sweepAt(60_000), sweepAt(7 * DAY_MS), sweepAt(60_000), sweepAt(1_000)]);
+
+      expect(await exists(long)).toBe(true);
+      expect(await exists(short)).toBe(false);
+    });
+
+    it("delete the same expired files and directories without failing or logging an error", async () => {
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const expired: string[] = [];
+        const kept: string[] = [];
+        for (let root = 0; root < 3; root++) {
+          for (let session = 0; session < 4; session++) {
+            const sessionDir = path.join(dir, `plex-mcp-exports-86400-r${root}`, `session-${session}`);
+            for (let file = 0; file < 5; file++) {
+              const old = path.join(sessionDir, `old-${file}.json`);
+              await writeAged(old, 2);
+              expired.push(old);
+            }
+            const fresh = path.join(sessionDir, "fresh.json");
+            await writeAged(fresh, 0);
+            kept.push(fresh);
+          }
+        }
+
+        await expect(Promise.all(Array.from({ length: 8 }, () => sweepAt(DAY_MS)))).resolves.toBeDefined();
+
+        for (const file of expired) expect(await exists(file)).toBe(false);
+        for (const file of kept) expect(await exists(file)).toBe(true);
+        expect(logged).not.toHaveBeenCalled();
+      } finally {
+        logged.mockRestore();
+      }
+    });
+
+    it("remove an old, empty directory once, and leave a directory that gained a file", async () => {
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const empty = path.join(dir, "plex-mcp-exports-86400-empty", "session-a");
+        await mkdir(empty, { recursive: true });
+        await age(empty, 2);
+        await age(path.dirname(empty), 2);
+        const busy = path.join(dir, "plex-mcp-exports-86400-busy", "session-a");
+        await mkdir(busy, { recursive: true });
+        await age(busy, 2);
+        await age(path.dirname(busy), 2);
+        await writeAged(path.join(busy, "fresh.json"), 0);
+        await age(busy, 2);
+
+        await Promise.all(Array.from({ length: 6 }, () => sweepAt(DAY_MS)));
+
+        expect(await exists(path.dirname(empty))).toBe(false);
+        expect(await exists(path.join(busy, "fresh.json"))).toBe(true);
+        expect(logged).not.toHaveBeenCalled();
+      } finally {
+        logged.mockRestore();
+      }
+    });
+
+    it("do not delete an export that is still being written, and it can be published afterwards", async () => {
+      const root = path.join(dir, "plex-mcp-exports-60-writer");
+      const store = new ExportStore({ root, maxAgeMs: 60_000 });
+      try {
+        const reserved = await store.reserve("a.json");
+        await writeFile(reserved, "[1]\n");
+        // Older than the lifetime, but touched within the stale time.
+        await age(reserved, 2 * MINUTE_DAYS);
+
+        await Promise.all(Array.from({ length: 6 }, () => sweepAt(60_000)));
+
+        expect(await exists(reserved)).toBe(true);
+        const file = await store.publish("a.json");
+        expect(await store.read(file.uri)).toBe("[1]\n");
+      } finally {
+        await store.dispose();
+      }
+    });
+  });
+
   // #258 (b): a file reserved but still being written was deleted once its last write was
   // older than the lifetime, which a short lifetime and a slow page request make likely.
   describe("an export still being written", () => {
