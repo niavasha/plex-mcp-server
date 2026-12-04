@@ -146,7 +146,7 @@ describe.skipIf(process.platform === "win32")("ExportStore when the temp directo
     const second = await store.reserve("b.json");
 
     expect(path.dirname(second)).not.toBe(first);
-    expect(await real.readdir(path.dirname(second))).toEqual(["b.json"]);
+    expect(await real.readdir(path.dirname(second))).toEqual(["b.json.part"]);
     await store.dispose();
   });
 });

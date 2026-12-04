@@ -9,10 +9,20 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ErrorCode, McpError, ResourceListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
-import { ExportStore, registerExportResources, sweepExpiredExports } from "../plex/export-store.js";
+import {
+  ExportStore,
+  exportHeartbeatIntervalMs,
+  exportPartStaleMs,
+  registerExportResources,
+  startExportHeartbeat,
+  sweepExpiredExports,
+} from "../plex/export-store.js";
 import { protocolVersionOf, toWireResponse } from "../plex/tool-registry.js";
 import { PlexTools } from "../plex/tools.js";
 import type { PlexClient } from "../plex/client.js";
+
+/** reserve() returns the ".part" path an export is written to. publish() renames it to this. */
+const publishedPath = (reservedPath: string) => reservedPath.replace(/\.part$/, "");
 
 const exists = (file: string) =>
   access(file).then(
@@ -73,7 +83,7 @@ describe("ExportStore", () => {
 
       expect(small.list()).toEqual(kept);
       await expect(small.read(oldest.uri)).rejects.toThrow(/Unknown resource/);
-      expect((await readdir(path.dirname(await small.reserve("x.json")))).sort()).toEqual(["b.json", "c.json", "x.json"]);
+      expect((await readdir(path.dirname(await small.reserve("x.json")))).sort()).toEqual(["b.json", "c.json", "x.json.part"]);
     } finally {
       await small.dispose();
     }
@@ -118,7 +128,7 @@ describe("ExportStore", () => {
     const filePath = await store.reserve("a.json");
     await writeFile(filePath, "[]");
     const file = await store.publish("a.json");
-    await rm(filePath);
+    await rm(publishedPath(filePath));
 
     const error = await store.read(file.uri).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(McpError);
@@ -132,8 +142,8 @@ describe("ExportStore", () => {
     await writeFile(filePath, "[]");
     const file = await store.publish("a.json");
     // Reading a directory fails with EISDIR, whose message names the path.
-    await rm(filePath);
-    await mkdir(filePath);
+    await rm(publishedPath(filePath));
+    await mkdir(publishedPath(filePath));
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
     try {
@@ -641,6 +651,104 @@ describe("export lifetime", () => {
 
     expect(await exists(path.join(outside, "old.json"))).toBe(true);
   });
+
+  // #258 (b): a file reserved but still being written was deleted once its last write was
+  // older than the lifetime, which a short lifetime and a slow page request make likely.
+  describe("an export still being written", () => {
+    const MINUTE_DAYS = 1 / (24 * 60);
+    let store: ExportStore;
+    let root: string;
+
+    beforeEach(() => {
+      root = path.join(dir, "plex-mcp-exports-test");
+      store = new ExportStore({ root });
+    });
+
+    afterEach(async () => {
+      await store.dispose();
+    });
+
+    it("is written to a .part file that is neither listed nor readable, and renamed by publish()", async () => {
+      const reserved = await store.reserve("a.json");
+      await writeFile(reserved, "[1]\n");
+
+      expect(path.basename(reserved)).toBe("a.json.part");
+      expect(store.list()).toEqual([]);
+      await expect(store.read("plex-export:///a.json")).rejects.toThrow(/Unknown resource/);
+
+      const file = await store.publish("a.json");
+
+      expect(await exists(reserved)).toBe(false);
+      expect(await readdir(path.dirname(reserved))).toEqual(["a.json"]);
+      expect(await store.read(file.uri)).toBe("[1]\n");
+    });
+
+    it("survives a sweep whose lifetime it is older than, while its server keeps it fresh", async () => {
+      const reserved = await store.reserve("a.json");
+      await age(reserved, 2 * MINUTE_DAYS);
+
+      await sweepExpiredExports({ dir, maxAgeMs: 60_000, now: () => NOW });
+
+      expect(await exists(reserved)).toBe(true);
+    });
+
+    it("is deleted once nothing has touched it for the stale time, as a dead server leaves it", async () => {
+      const reserved = await store.reserve("a.json");
+      await age(reserved, 11 * MINUTE_DAYS);
+
+      await sweepExpiredExports({ dir, maxAgeMs: 7 * DAY_MS, now: () => NOW });
+
+      expect(await exists(reserved)).toBe(false);
+    });
+
+    it("is kept fresh by the heartbeat until it is stopped", async () => {
+      const reserved = await store.reserve("a.json");
+      // The real clock here, because the heartbeat touches the file with it.
+      const makeOld = () => utimes(reserved, new Date(Date.now() - DAY_MS), new Date(Date.now() - DAY_MS));
+      await makeOld();
+      const stop = startExportHeartbeat(reserved, 10);
+      try {
+        await vi.waitFor(async () => expect((await stat(reserved)).mtimeMs).toBeGreaterThan(Date.now() - 60_000));
+      } finally {
+        stop();
+      }
+      // A touch still in flight when the heartbeat stopped must land before the next check.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await makeOld();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      expect((await stat(reserved)).mtimeMs).toBeLessThan(Date.now() - 60_000);
+    });
+
+    it("beats twice per page wait, and goes stale after ten beats, whatever the page timeout is", () => {
+      const saved = process.env.PLEX_EXPORT_TIMEOUT_SECONDS;
+      try {
+        delete process.env.PLEX_EXPORT_TIMEOUT_SECONDS;
+        expect(exportHeartbeatIntervalMs()).toBe(30_000);
+        expect(exportPartStaleMs()).toBe(300_000);
+        process.env.PLEX_EXPORT_TIMEOUT_SECONDS = "600";
+        expect(exportHeartbeatIntervalMs()).toBe(300_000);
+        expect(exportPartStaleMs()).toBe(3_000_000);
+      } finally {
+        if (saved === undefined) delete process.env.PLEX_EXPORT_TIMEOUT_SECONDS;
+        else process.env.PLEX_EXPORT_TIMEOUT_SECONDS = saved;
+      }
+    });
+
+    it("does not fail the heartbeat when the file is gone", async () => {
+      const reserved = await store.reserve("a.json");
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      await rm(reserved);
+      const stop = startExportHeartbeat(reserved, 10);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(logged).not.toHaveBeenCalled();
+      } finally {
+        stop();
+        logged.mockRestore();
+      }
+    });
+  });
 });
 
 describe("registerExportResources", () => {
@@ -716,7 +824,7 @@ describe("registerExportResources", () => {
     const file = await store.publish("a.json");
     await vi.waitFor(() => expect(notified).toHaveBeenCalledTimes(1));
 
-    await rm(filePath);
+    await rm(publishedPath(filePath));
 
     await expect(client.readResource({ uri: file.uri })).rejects.toThrow(/Unknown resource/);
     await vi.waitFor(() => expect(notified).toHaveBeenCalledTimes(2));
@@ -888,7 +996,7 @@ describe("export_library over HTTP (export store)", () => {
       // The client can raise the limit, so this is not reported as a server fault.
       await expect(failed).rejects.toMatchObject({ code: ErrorCode.InvalidRequest });
       expect(small.list().map((file) => file.uri)).toEqual([first.uri]);
-      expect((await readdir(path.dirname(await small.reserve("x.json")))).sort()).toEqual([first.name, "x.json"].sort());
+      expect((await readdir(path.dirname(await small.reserve("x.json")))).sort()).toEqual([first.name, "x.json.part"].sort());
     } finally {
       await small.dispose();
     }
@@ -999,7 +1107,7 @@ describe("export_library over HTTP (export store)", () => {
     it("when the export file is gone before it is published", async () => {
       client.makeRequest.mockImplementationOnce(async () => {
         for (const name of await readdir(fileRoot, { recursive: true })) {
-          if (/[A-Za-z0-9]{32}\.json$/.test(name)) await rm(path.join(fileRoot, name));
+          if (/[A-Za-z0-9]{32}\.json\.part$/.test(name)) await rm(path.join(fileRoot, name));
         }
         return { MediaContainer: { totalSize: 1, Metadata: [movie] } };
       });

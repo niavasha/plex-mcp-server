@@ -9,6 +9,10 @@
  * one per-process directory that is removed when the process exits, which covers
  * a deletion still in flight at exit.
  *
+ * An export is written to a ".part" file and renamed when complete, so a client never
+ * sees a partial one and a sweeper can tell an export still being written from a
+ * finished one. The writer touches the ".part" file while it works.
+ *
  * An export older than PLEX_EXPORT_MAX_AGE_SECONDS is no longer listed or served. The
  * store deletes its file the next time the session lists, reads or publishes exports,
  * and startExportSweeper() deletes the rest within an hour, including those a killed
@@ -18,7 +22,7 @@
 import { randomInt } from "node:crypto";
 import { rmSync } from "node:fs";
 import type { Stats } from "node:fs";
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -29,6 +33,7 @@ import {
   ReadResourceRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { positiveIntFromEnv } from "../shared/utils.js";
+import { exportPageTimeoutMs } from "./constants.js";
 
 export const EXPORT_URI_PREFIX = "plex-export:///";
 export const EXPORT_MIME_TYPE = "application/json";
@@ -47,8 +52,46 @@ const SWEEP_INTERVAL_MS = 60 * 60 * 1000;
 /** Every process's export directory in the temp directory starts with this. */
 const PROCESS_ROOT_PREFIX = "plex-mcp-exports-";
 
+/** An export is written to its name plus this, and renamed to its name when complete. */
+const PART_SUFFIX = ".part";
+
+/**
+ * How often the server touches an export it is still writing: twice per page wait, so
+ * every wait for a page, which can last up to the page timeout, sees at least one touch.
+ */
+export function exportHeartbeatIntervalMs(): number {
+  return exportPageTimeoutMs() / 2;
+}
+
+/**
+ * A file still being written whose last write or touch is older than this belongs to a
+ * server that died: ten heartbeats, so a live export never looks like one. Read from this
+ * process's page timeout, so it assumes the server that wrote the file uses the same one.
+ */
+export function exportPartStaleMs(): number {
+  return 10 * exportHeartbeatIntervalMs();
+}
+
 function exportMaxAgeMs(): number {
   return positiveIntFromEnv(EXPORT_MAX_AGE_ENV_VAR, DEFAULT_EXPORT_MAX_AGE_SECONDS) * 1000;
+}
+
+/**
+ * Touches the file every intervalMs until the returned function is called, so that a
+ * sweeper can tell an export that is still being written from one a dead server left.
+ * Writes touch the file too, but a slow page request can go longer without one.
+ */
+export function startExportHeartbeat(filePath: string, intervalMs: number = exportHeartbeatIntervalMs()): () => void {
+  const timer = setInterval(() => {
+    const now = new Date();
+    utimes(filePath, now, now).catch((error: NodeJS.ErrnoException) => {
+      // Gone: the export failed or was swept, and its writer finds out on its own.
+      if (error.code !== "ENOENT") console.error(`Failed to touch export ${filePath}:`, error);
+    });
+  }, intervalMs);
+  // Do not hold the event loop open on this timer.
+  timer.unref?.();
+  return () => clearInterval(timer);
 }
 
 /** One rule for the store and the sweeper: an export expires this long after it was written. */
@@ -272,16 +315,18 @@ export class ExportStore {
   }
 
   /**
-   * Creates an empty file to write an export to and returns its path. Not readable by
-   * clients until publish(). The file keeps the directory from looking empty to another
-   * server's sweeper, which removes only empty directories. That sweeper may still
-   * remove the directory before the file is created, so a missing directory is created
-   * again, once.
+   * Creates an empty file to write an export to and returns its path, which is `name`
+   * plus ".part". Not readable by clients until publish() renames it to `name`. The
+   * file keeps the directory from looking empty to another server's sweeper, which
+   * removes only empty directories. That sweeper may still remove the directory before
+   * the file is created, so a missing directory is created again, once. The caller
+   * keeps the file fresh with startExportHeartbeat() while it writes, so that a sweeper
+   * can tell it from one a dead server left.
    */
   async reserve(name: string): Promise<string> {
     for (let attempt = 1; ; attempt++) {
       const dir = await this.usableDir();
-      const filePath = path.join(dir, name);
+      const filePath = path.join(dir, `${name}${PART_SUFFIX}`);
       try {
         // "a" creates the file without truncating one that is already there.
         await writeFile(filePath, "", { flag: "a" });
@@ -349,8 +394,10 @@ export class ExportStore {
    * refused.
    */
   async publish(name: string): Promise<ExportFile> {
-    const filePath = path.join(await this.usableDir(), name);
-    const info = await stat(filePath);
+    const dir = await this.usableDir();
+    const filePath = path.join(dir, name);
+    const partPath = `${filePath}${PART_SUFFIX}`;
+    const info = await stat(partPath);
     const file: ExportFile = {
       uri: `${EXPORT_URI_PREFIX}${name}`,
       name,
@@ -362,9 +409,11 @@ export class ExportStore {
     }
     // A concurrent reserve() may have replaced the directory while this one waited.
     this.assertOpen();
-    if ((await this.dirPromise?.catch(() => undefined)) !== path.dirname(filePath)) {
+    if ((await this.dirPromise?.catch(() => undefined)) !== dir) {
       throw new Error("The export directory was replaced while the export ran");
     }
+    // The rename keeps the mtime, so expiry counts from the last write.
+    await rename(partPath, filePath);
     // Expiry goes by the file's mtime, as the sweeper's does, so both agree on the moment.
     this.files.set(file.uri, { file, filePath, modifiedMs: info.mtimeMs });
     this.dropExpired();
@@ -465,11 +514,12 @@ export interface ExportSweepOptions {
 /**
  * Deletes export files past their lifetime from every export directory of this user,
  * this process's and those left by others, killed ones included, then the directories
- * that are old and left empty, except this process's live session directories. rmdir
- * removes only an empty directory, and reserve() creates an export's file before the
- * export writes it, so a file another server is writing at that moment is never lost.
- * An entry that cannot be removed is logged and skipped, so it does not keep
- * the rest from being swept.
+ * that are old and left empty, except this process's live session directories. A file
+ * still being written (".part") is deleted only when it has not been touched for
+ * exportPartStaleMs(), which means its server died. rmdir removes only an empty
+ * directory, and reserve() creates an export's file before the export writes it, so a
+ * file another server is writing at that moment is never lost. An entry that cannot be
+ * removed is logged and skipped, so it does not keep the rest from being swept.
  */
 export async function sweepExpiredExports(options: ExportSweepOptions = {}): Promise<void> {
   const dir = options.dir ?? tmpdir();
@@ -494,7 +544,11 @@ async function sweepDir(dir: string, maxAgeMs: number, now: number): Promise<voi
     if (!entryInfo || !isOurs(entryInfo)) continue;
     if (entryInfo.isDirectory()) {
       await sweepEntry(entry, maxAgeMs, now);
-    } else if (entryInfo.isFile() && isExpired(entryInfo.mtimeMs, maxAgeMs, now)) {
+    } else if (
+      entryInfo.isFile() &&
+      // A file still being written is kept fresh by its server, whatever the lifetime is.
+      isExpired(entryInfo.mtimeMs, name.endsWith(PART_SUFFIX) ? exportPartStaleMs() : maxAgeMs, now)
+    ) {
       await rm(entry, { force: true }).catch((error) => {
         console.error(`Failed to remove expired export ${entry}:`, error);
       });

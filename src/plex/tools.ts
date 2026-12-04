@@ -14,6 +14,7 @@ import {
   exportTooLargeError,
   libraryExportName,
   randomExportName,
+  startExportHeartbeat,
   type ExportFile,
 } from "./export-store.js";
 import {
@@ -332,6 +333,8 @@ export class PlexTools {
     let totalExported = 0;
     let isFirst = true;
 
+    // Tells another server's sweeper that this file is still being written.
+    const stopHeartbeat = exportStore ? startExportHeartbeat(exportPath) : undefined;
     try {
       await write("[\n");
 
@@ -396,6 +399,8 @@ export class PlexTools {
       // An aborted page request fails with axios's "canceled", which is not a server fault.
       throwIfExportCancelled(signal);
       throw failure;
+    } finally {
+      stopHeartbeat?.();
     }
 
     const exportType = type || "all";
