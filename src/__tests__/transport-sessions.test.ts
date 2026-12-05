@@ -25,6 +25,7 @@ import {
 function fakeTransport(sessionId: string) {
   return {
     sessionId,
+    send: vi.fn().mockResolvedValue(undefined),
     close: vi.fn().mockResolvedValue(undefined),
     onclose: undefined as (() => void) | undefined,
   };
@@ -267,6 +268,114 @@ describe("SessionStore", () => {
     it("are ignored for an unknown session", () => {
       const store = makeStore();
       expect(() => store.recordBody("missing", undefined, cancel(1))).not.toThrow();
+    });
+
+    // A POST is answered only once every request in it has a reply, and a cancelled one never gets one.
+    it("are answered with an error, so a batch holding one can finish", () => {
+      const store = makeStore();
+      const transport = fakeTransport("x");
+      store.add(transport as never);
+      send(store, [call(1), call(2)]);
+
+      send(store, cancel(1));
+
+      expect(transport.send).toHaveBeenCalledTimes(1);
+      expect(transport.send).toHaveBeenCalledWith({
+        jsonrpc: "2.0",
+        id: 1,
+        error: { code: -32800, message: "Request cancelled" },
+      });
+    });
+
+    it("are answered once, however often they are cancelled", () => {
+      const store = makeStore();
+      const transport = fakeTransport("x");
+      store.add(transport as never);
+      send(store, call(1));
+      send(store, cancel(1));
+      send(store, cancel(1));
+      expect(transport.send).toHaveBeenCalledTimes(1);
+    });
+
+    it("are not answered when the request already has its reply", () => {
+      const store = makeStore();
+      const transport = fakeTransport("x");
+      store.add(transport as never);
+      send(store, [call(1), call(2)]);
+      store.recordReply("x", 1);
+      send(store, cancel(1));
+      expect(transport.send).not.toHaveBeenCalled();
+    });
+
+    it("are not answered when they name no request of the session", () => {
+      const store = makeStore();
+      const transport = fakeTransport("x");
+      store.add(transport as never);
+      send(store, call(1));
+      send(store, cancel(2));
+      expect(transport.send).not.toHaveBeenCalled();
+    });
+
+    it("are reported, with their session, when answering fails", async () => {
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const store = makeStore();
+        const transport = fakeTransport("x");
+        transport.send.mockRejectedValue(new Error("closed"));
+        store.add(transport as never);
+        send(store, call(1));
+        send(store, cancel(1));
+        await vi.waitFor(() =>
+          expect(errors).toHaveBeenCalledWith(expect.stringContaining("%s"), "x", "1", expect.any(Error))
+        );
+      } finally {
+        errors.mockRestore();
+      }
+    });
+
+    // The client chooses the id, so it must not be able to forge log lines.
+    it("are reported without the line breaks of a client-chosen id", async () => {
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const store = makeStore();
+        const transport = fakeTransport("x");
+        transport.send.mockRejectedValue(new Error("closed"));
+        store.add(transport as never);
+        const id = "a\r\nSession y expired %s";
+        send(store, { jsonrpc: "2.0", id, method: "tools/call", params: { name: "slow" } });
+        send(store, { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id } });
+        await vi.waitFor(() =>
+          expect(errors).toHaveBeenCalledWith(expect.not.stringMatching(/[\r\n]/), "x", "a  Session y expired %s", expect.any(Error))
+        );
+      } finally {
+        errors.mockRestore();
+      }
+    });
+  });
+
+  describe("replies", () => {
+    it("count as activity", () => {
+      const store = makeStore({ idleTimeoutMs: 300_000 });
+      store.add(fakeTransport("x") as never);
+      store.recordBody("x", store.trackRequest("x", fakeResponse() as never), { jsonrpc: "2.0", id: 1, method: "tools/call" });
+      clock += 600_000;
+      store.recordReply("x", 1);
+      clock += 300_000;
+      expect(store.sweep()).toEqual([]);
+    });
+
+    it("do not count as activity when no POST awaits the request", () => {
+      const store = makeStore({ idleTimeoutMs: 300_000 });
+      store.add(fakeTransport("x") as never);
+      clock += 200_000;
+      store.recordReply("x", 1);
+      clock += 200_000;
+      expect(store.sweep()).toEqual(["x"]);
+    });
+
+    it("are ignored for an unknown session", () => {
+      const store = makeStore();
+      expect(() => store.recordReply("missing", 1)).not.toThrow();
     });
   });
 
@@ -627,7 +736,9 @@ describe("a request that outlasts the idle timeout over the real HTTP handler", 
   let clock: number;
   let store: SessionStore;
   let entered: () => void;
-  let release: () => void;
+  let waiting: (() => void)[];
+  // Frees every call waiting, a batch's included.
+  const release = () => waiting.splice(0).forEach((resolve) => resolve());
 
   const post = (body: unknown, sessionId?: string) =>
     fetch(`${baseUrl}/mcp`, {
@@ -642,6 +753,7 @@ describe("a request that outlasts the idle timeout over the real HTTP handler", 
 
   beforeEach(async () => {
     clock = 1_000_000;
+    waiting = [];
     store = new SessionStore({ idleTimeoutMs: 300_000, now: () => clock });
     const handler = createMcpRequestHandler({
       getServer: () => {
@@ -649,7 +761,7 @@ describe("a request that outlasts the idle timeout over the real HTTP handler", 
         // tools/list waits until the test lets it finish.
         server.setRequestHandler(ListToolsRequestSchema, async () => {
           entered();
-          await new Promise<void>((resolve) => (release = resolve));
+          await new Promise<void>((resolve) => waiting.push(resolve));
           return { tools: [] };
         });
         return server;
@@ -703,12 +815,51 @@ describe("a request that outlasts the idle timeout over the real HTTP handler", 
     await handlerEntered;
     const cancelled = await post({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 2 } }, sessionId);
     expect(cancelled.status).toBe(202);
+    // The SDK never answers a cancelled request, so the server answers it, and the POST ends at once.
+    const answered = await slow;
+    expect(answered.status).toBe(200);
+    expect(await answered.json()).toMatchObject({ id: 2, error: { code: -32800 } });
     release();
 
     clock += 300_001;
     expect(store.sweep()).toEqual([sessionId]);
-    // The SDK never answers a cancelled request, nor ends its POST when the session closes.
-    expect((await slow).status).toBe(404);
+  });
+
+  // The SDK answers a batch only once every request in it has a reply, and a cancelled one never gets one.
+  it("answers a batch's other requests when one was cancelled, and lets the session expire", async () => {
+    const init = await post({
+      jsonrpc: "2.0",
+      method: "initialize",
+      id: 1,
+      params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1.0" } },
+    });
+    const sessionId = init.headers.get("mcp-session-id")!;
+    let entries = 0;
+    const bothEntered = new Promise<void>((resolve) => {
+      entered = () => {
+        if (++entries === 2) resolve();
+      };
+    });
+
+    const batch = post(
+      [
+        { jsonrpc: "2.0", method: "tools/list", id: 2 },
+        { jsonrpc: "2.0", method: "tools/list", id: 3 },
+      ],
+      sessionId
+    );
+    await bothEntered;
+    const cancelled = await post({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 2 } }, sessionId);
+    expect(cancelled.status).toBe(202);
+    release();
+
+    const answered = await batch;
+    expect(answered.status).toBe(200);
+    const replies = (await answered.json()) as { id: number; result?: unknown; error?: unknown }[];
+    expect(replies.find((reply) => reply.id === 3)).toMatchObject({ result: { tools: [] } });
+
+    clock += 300_001;
+    expect(store.sweep()).toEqual([sessionId]);
   });
 });
 

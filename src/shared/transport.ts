@@ -19,7 +19,14 @@ import {
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { CancelledNotificationSchema, isJSONRPCRequest, type RequestId } from "@modelcontextprotocol/sdk/types.js";
+import {
+  CancelledNotificationSchema,
+  isJSONRPCErrorResponse,
+  isJSONRPCRequest,
+  isJSONRPCResultResponse,
+  type JSONRPCMessage,
+  type RequestId,
+} from "@modelcontextprotocol/sdk/types.js";
 import { positiveIntFromEnv } from "./utils.js";
 
 export type TransportMode = "stdio" | "http";
@@ -88,6 +95,7 @@ export function readBody(req: IncomingMessage, maxBytes: number): Promise<string
 /** The subset of StreamableHTTPServerTransport the store depends on. */
 interface SessionTransport {
   sessionId?: string;
+  send(message: JSONRPCMessage): Promise<void>;
   close(): Promise<void>;
   onclose?: (() => void) | undefined;
 }
@@ -95,7 +103,7 @@ interface SessionTransport {
 /** A POST to a session whose response is still open. */
 export interface OpenPost {
   res: TrackedResponse;
-  /** Its requests that still await a reply. Undefined until its body has been read. */
+  /** Its requests that still await a reply, and were not cancelled. Undefined until its body has been read. */
   requestIds?: Set<RequestId>;
 }
 
@@ -219,8 +227,15 @@ export class SessionStore {
   /**
    * Records what a POST's body holds: the requests that keep its session busy until they
    * are answered, and the cancellations that stop earlier ones from doing so. The server
-   * never answers a cancelled request, so its POST stays open until the session closes,
-   * and used to keep the session from ever expiring. Unknown sessions are ignored.
+   * never answers a cancelled request, and a POST is answered only once every request in
+   * it has a reply, so a cancelled request kept its whole batch, and with it the session,
+   * from ever finishing. The store answers the cancelled request itself, with an error
+   * the client has stopped waiting for. Unknown sessions are ignored.
+   *
+   * Not handled: a request cancelled by a notification in its own batch. The SDK has not
+   * yet mapped the request to a stream when this runs, so sending the error fails and is
+   * logged, and the batch is left unanswered, as it was before the store answered
+   * cancellations.
    */
   recordBody(id: string, post: OpenPost | undefined, body: unknown): void {
     const entry = this.sessions.get(id);
@@ -228,8 +243,34 @@ export class SessionStore {
     const { requestIds, cancelledIds } = readMessages(body);
     if (post) post.requestIds = new Set(requestIds);
     for (const cancelled of cancelledIds) {
-      for (const open of entry.openPosts) open.requestIds?.delete(cancelled);
+      let outstanding = false;
+      for (const open of entry.openPosts) outstanding = (open.requestIds?.delete(cancelled) ?? false) || outstanding;
+      if (outstanding) this.answerCancelled(entry, cancelled);
     }
+  }
+
+  /**
+   * Records that the server replied to a request, so a later cancellation of it is not
+   * answered a second time. Counts as activity when a POST still awaited the request: its
+   * response is still being written. Unknown sessions are ignored.
+   */
+  recordReply(id: string, requestId: RequestId): void {
+    const entry = this.sessions.get(id);
+    if (!entry) return;
+    let awaited = false;
+    for (const open of entry.openPosts) awaited = (open.requestIds?.delete(requestId) ?? false) || awaited;
+    if (awaited) entry.lastActivity = this.now();
+  }
+
+  private answerCancelled(entry: SessionEntry, requestId: RequestId): void {
+    // -32800 is the code the Language Server Protocol gives a cancelled request; MCP has none.
+    const error = { code: -32800, message: "Request cancelled" };
+    entry.transport.send({ jsonrpc: "2.0", id: requestId, error }).catch((cause) => {
+      // The client chose the request id: log it as an argument, not in the format string, without
+      // line breaks. The session id is the transport's own, not the client's header.
+      const loggable = String(requestId).replace(/[\r\n]/g, " ");
+      console.error("Session %s: could not answer cancelled request %s:", entry.transport.sessionId, loggable, cause);
+    });
   }
 
   private isBusy(entry: SessionEntry): boolean {
@@ -431,6 +472,18 @@ export function createMcpRequestHandler(options: McpHandlerOptions) {
 
     transport.onclose = () => {
       if (transport.sessionId) store.close(transport.sessionId);
+    };
+
+    // The SDK has no reply hook. Patch send() so the store knows which requests already have a
+    // reply: a response closes only when its whole batch is answered, too late to stop a cancel
+    // arriving meanwhile from being answered a second time.
+    const send = transport.send.bind(transport);
+    transport.send = async (message, sendOptions) => {
+      await send(message, sendOptions);
+      const isReply = isJSONRPCResultResponse(message) || isJSONRPCErrorResponse(message);
+      if (transport.sessionId && isReply && message.id !== undefined) {
+        store.recordReply(transport.sessionId, message.id);
+      }
     };
 
     // A dedicated Server per session — the whole point of the session map.
