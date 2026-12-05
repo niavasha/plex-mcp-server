@@ -2,6 +2,37 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.1.0](https://github.com/niavasha/plex-mcp-server/compare/v2.0.0...v2.1.0) (2026-12-05)
+
+
+### Added
+
+* **plex:** add Discover titles directly to the account watchlist ([f74a6de](https://github.com/niavasha/plex-mcp-server/commit/f74a6de55a6f6d15405436b49704262840b600c0)), closes [#237](https://github.com/niavasha/plex-mcp-server/issues/237)
+
+
+### Fixed
+
+* answer a cancelled request so its batch and session can finish ([6939d81](https://github.com/niavasha/plex-mcp-server/commit/6939d81ec2702673d02ac3b6fb731cf8fd3767dc))
+* **deps:** bump cross-spawn to 7.1.2 ([847df49](https://github.com/niavasha/plex-mcp-server/commit/847df49b76279b9e76907a848dc5650c747f979b))
+* **deps:** bump cross-spawn to 7.1.2 ([3ca5791](https://github.com/niavasha/plex-mcp-server/commit/3ca57910acd76e907efdaa046c37eec73f9b811b))
+* **export:** cap the number of published files per HTTP session ([60107d1](https://github.com/niavasha/plex-mcp-server/commit/60107d10fa7d41d45d93daa6022dd5f58396c961))
+* **export:** clamp a declared lifetime too large for a safe integer ([74dfd15](https://github.com/niavasha/plex-mcp-server/commit/74dfd15afcdf2c4f6e1c3bf10745394b692d9c21))
+* **export:** clamp the export lifetime and cap the heartbeat interval ([2906244](https://github.com/niavasha/plex-mcp-server/commit/29062446cfe45333be23641c8283f7676786486d)), closes [#258](https://github.com/niavasha/plex-mcp-server/issues/258)
+* **export:** keep files still being written from being swept ([ee21abd](https://github.com/niavasha/plex-mcp-server/commit/ee21abdf9ed46d74454677c511621123a897828c))
+* **export:** stop the export heartbeat after its first real error ([0d0c159](https://github.com/niavasha/plex-mcp-server/commit/0d0c159c154bc27e007bdf0d57fa4b8776e77c61))
+* **export:** sweep other servers' exports by their own lifetime ([5d5fe41](https://github.com/niavasha/plex-mcp-server/commit/5d5fe410f461dfb32eb979cea6d80e65fb265464))
+* log a client-chosen request id as an argument, without line breaks ([3a6df7a](https://github.com/niavasha/plex-mcp-server/commit/3a6df7a6393fc1a87a5e6254152658bce40164ff))
+* **plex:** report unread libraries in watch history and ranking results ([b0ee786](https://github.com/niavasha/plex-mcp-server/commit/b0ee7861a0b8a06a827ab2445ff7c33b570f8aa0)), closes [#240](https://github.com/niavasha/plex-mcp-server/issues/240)
+* **plex:** resolve photo and album types for metadata tag edits ([2dc46a9](https://github.com/niavasha/plex-mcp-server/commit/2dc46a98d91beddc3f1e466e56551e9d1c3cdc1b))
+* **transport:** scope HTTP cancellation and preserve replies during close ([2405827](https://github.com/niavasha/plex-mcp-server/commit/240582751dfa1bef6e5b0f5f2fec53ff7944995e)), closes [#256](https://github.com/niavasha/plex-mcp-server/issues/256) [#259](https://github.com/niavasha/plex-mcp-server/issues/259)
+
+
+### Documentation
+
+* credit Tomasz Majer for HTTP transport and export contributions ([53a4a64](https://github.com/niavasha/plex-mcp-server/commit/53a4a64e5c35ad63c32bad6c9b93f8d3179d53ae))
+* stop promising the deprecated binaries go away in v2.0.0 ([da5e944](https://github.com/niavasha/plex-mcp-server/commit/da5e94400c21cbbdc8391e52bf296537ee0150ca))
+* stop promising the deprecated binaries go away in v2.0.0 ([d8572b4](https://github.com/niavasha/plex-mcp-server/commit/d8572b4aaea014700c957ee8dbcf6fb1161128e4))
+
 ## [2.0.0](https://github.com/niavasha/plex-mcp-server/compare/v1.9.3...v2.0.0) (2026-11-30)
 
 
