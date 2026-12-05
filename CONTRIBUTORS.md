@@ -44,6 +44,12 @@ Listed in order of first contribution.
   added the opt-in `mark_watched` and `mark_unwatched` playback state tools ([#130](https://github.com/niavasha/plex-mcp-server/pull/130)),
   and designed the opt-in `rate_media` tool to rate movies and shows ([#131](https://github.com/niavasha/plex-mcp-server/pull/131)).
 
+- **Tomasz Majer** ([@rakkhin](https://github.com/rakkhin)) — made the HTTP MCP path configurable,
+  added session-scoped library exports, and fixed how servers sharing a temporary directory
+  expire those exports. [#185](https://github.com/niavasha/plex-mcp-server/pull/185),
+  [#244](https://github.com/niavasha/plex-mcp-server/pull/244),
+  [#263](https://github.com/niavasha/plex-mcp-server/pull/263).
+
 ## Adding yourself
 
 If you've had a change merged and you're not listed here, that's an oversight
