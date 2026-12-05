@@ -69,7 +69,7 @@ const PROCESS_ROOT_LIFETIME = new RegExp(`^${PROCESS_ROOT_PREFIX}(\\d+)-`);
  */
 function declaredMaxAgeMs(dirName: string): number | undefined {
   const seconds = Number(PROCESS_ROOT_LIFETIME.exec(dirName)?.[1]);
-  if (!Number.isSafeInteger(seconds) || seconds <= 0) return undefined;
+  if (!Number.isFinite(seconds) || seconds <= 0) return undefined;
   return Math.min(seconds, MAX_EXPORT_MAX_AGE_SECONDS) * 1000;
 }
 

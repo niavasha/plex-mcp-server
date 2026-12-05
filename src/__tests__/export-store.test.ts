@@ -701,6 +701,19 @@ describe("export lifetime", () => {
       expect(await exists(kept)).toBe(true);
     });
 
+    it("clamps a declared lifetime too large to be a safe integer", async () => {
+      const root = "plex-mcp-exports-99999999999999999999999-eeeeee";
+      const expired = path.join(dir, root, "session-a", "old.json");
+      const kept = path.join(dir, root, "session-a", "kept.json");
+      await writeAged(expired, 31);
+      await writeAged(kept, 29);
+
+      await sweepExpiredExports({ dir, maxAgeMs: 60_000, now: () => NOW });
+
+      expect(await exists(expired)).toBe(false);
+      expect(await exists(kept)).toBe(true);
+    });
+
     it("uses its own lifetime for a directory that declares none", async () => {
       const file = path.join(dir, "plex-mcp-exports-cccccc", "session-a", "old.json");
       await writeAged(file, 2 * MINUTE_DAYS);
