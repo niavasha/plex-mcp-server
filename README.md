@@ -126,9 +126,10 @@ Over HTTP, `export_library` keeps each export in a temporary directory for its
 session and returns a resource link to it. Clients on a protocol version older
 than 2025-06-18 would reject a result with a link in it, so they get none. They
 read the export with the `resourceUri` from the result's text. A session's exports can take up to
-`PLEX_EXPORT_MAX_BYTES` together (default 262144, which is 256 KiB). A new
-export removes the session's oldest ones until all of them fit, and an export
-larger than the limit fails. A session runs one export at a time, and a second
+`PLEX_EXPORT_MAX_BYTES` together (default 262144, which is 256 KiB). Each
+session keeps up to `PLEX_EXPORT_MAX_FILES` published exports (default 64).
+Publishing a new export evicts the oldest until both limits are met. An export
+larger than the byte limit fails. A session runs one export at a time, and a second
 one waits for the first. An export whose call the client cancels while it waits
 does not run, and one cancelled while it is written is not published, so neither
 removes the session's other exports. While an export is being written the session can
