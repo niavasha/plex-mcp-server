@@ -245,7 +245,7 @@ export class SessionStore {
     for (const cancelled of cancelledIds) {
       let outstanding = false;
       for (const open of entry.openPosts) outstanding = (open.requestIds?.delete(cancelled) ?? false) || outstanding;
-      if (outstanding) this.answerCancelled(id, entry, cancelled);
+      if (outstanding) this.answerCancelled(entry, cancelled);
     }
   }
 
@@ -262,11 +262,14 @@ export class SessionStore {
     if (awaited) entry.lastActivity = this.now();
   }
 
-  private answerCancelled(sessionId: string, entry: SessionEntry, requestId: RequestId): void {
+  private answerCancelled(entry: SessionEntry, requestId: RequestId): void {
     // -32800 is the code the Language Server Protocol gives a cancelled request; MCP has none.
     const error = { code: -32800, message: "Request cancelled" };
     entry.transport.send({ jsonrpc: "2.0", id: requestId, error }).catch((cause) => {
-      console.error(`Session ${sessionId}: could not answer cancelled request ${String(requestId)}:`, cause);
+      // The client chose the request id: log it as an argument, not in the format string, without
+      // line breaks. The session id is the transport's own, not the client's header.
+      const loggable = String(requestId).replace(/[\r\n]/g, " ");
+      console.error("Session %s: could not answer cancelled request %s:", entry.transport.sessionId, loggable, cause);
     });
   }
 

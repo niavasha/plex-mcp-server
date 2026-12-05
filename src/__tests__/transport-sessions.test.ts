@@ -325,7 +325,28 @@ describe("SessionStore", () => {
         store.add(transport as never);
         send(store, call(1));
         send(store, cancel(1));
-        await vi.waitFor(() => expect(errors).toHaveBeenCalledWith(expect.stringContaining("Session x"), expect.any(Error)));
+        await vi.waitFor(() =>
+          expect(errors).toHaveBeenCalledWith(expect.stringContaining("%s"), "x", "1", expect.any(Error))
+        );
+      } finally {
+        errors.mockRestore();
+      }
+    });
+
+    // The client chooses the id, so it must not be able to forge log lines.
+    it("are reported without the line breaks of a client-chosen id", async () => {
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const store = makeStore();
+        const transport = fakeTransport("x");
+        transport.send.mockRejectedValue(new Error("closed"));
+        store.add(transport as never);
+        const id = "a\r\nSession y expired %s";
+        send(store, { jsonrpc: "2.0", id, method: "tools/call", params: { name: "slow" } });
+        send(store, { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id } });
+        await vi.waitFor(() =>
+          expect(errors).toHaveBeenCalledWith(expect.not.stringMatching(/[\r\n]/), "x", "a  Session y expired %s", expect.any(Error))
+        );
       } finally {
         errors.mockRestore();
       }
