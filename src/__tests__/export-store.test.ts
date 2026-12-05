@@ -919,6 +919,20 @@ describe("export lifetime", () => {
         logged.mockRestore();
       }
     });
+
+    it("reports an error other than a missing file once, then stops", async () => {
+      const reserved = await store.reserve("a.json");
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      // A file is not a directory, so touching a path below it fails with ENOTDIR on every beat.
+      const stop = startExportHeartbeat(path.join(reserved, "below"), 10);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(logged).toHaveBeenCalledTimes(1);
+      } finally {
+        stop();
+        logged.mockRestore();
+      }
+    });
   });
 });
 

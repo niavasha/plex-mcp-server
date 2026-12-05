@@ -112,7 +112,10 @@ export function startExportHeartbeat(filePath: string, intervalMs: number = expo
     const now = new Date();
     utimes(filePath, now, now).catch((error: NodeJS.ErrnoException) => {
       // Gone: the export failed or was swept, and its writer finds out on its own.
-      if (error.code !== "ENOENT") console.error(`Failed to touch export ${filePath}:`, error);
+      if (error.code === "ENOENT") return;
+      // Any other error repeats on every beat, so report it once and stop.
+      console.error(`Failed to touch export ${filePath}, stopping its heartbeat:`, error);
+      clearInterval(timer);
     });
   }, intervalMs);
   // Do not hold the event loop open on this timer.
