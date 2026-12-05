@@ -69,10 +69,8 @@ describe("unknown media types in tools", () => {
   });
 
   it("getPopularContent fails instead of skipping every library", async () => {
-    request.mockResolvedValue({ MediaContainer: { Directory: [{ key: "1", title: "Movies" }] } });
-
     await expect(tools.getPopularContent(30, "plays", "tv")).rejects.toThrow('Unknown media type "tv"');
-    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).not.toHaveBeenCalled();
   });
 });
 

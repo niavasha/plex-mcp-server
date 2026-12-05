@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PlexClient } from "../plex/client.js";
+import { createPlexToolRegistry } from "../plex/tool-registry.js";
+import { PLEX_TOOL_SCHEMAS } from "../plex/tool-schemas.js";
 import { PlexTools } from "../plex/tools.js";
 import { DEFAULT_LIMITS, PLEX_CONTAINER_SIZE } from "../plex/constants.js";
 
@@ -286,19 +288,75 @@ describe("a later page of one library fails", () => {
     expect(keysOf(fromLibraryOne(result.popularContent))).toEqual(topOf("1", 10));
     expect(result.scanCapped).toBe(true);
   });
+});
 
-  it("still skips a library whose first page fails", async () => {
-    const healthy = libraryServer(crowdedLibrary());
-    vi.spyOn(client, "makeRequest").mockImplementation(async (path: string, params: Params = {}) => {
-      if (path === "/library/sections/1/all") throw new Error("timeout");
+describe("a missing first page in a per-library scan", () => {
+  function failLibraryReads(failed: string[], rows = viewed("2", 2, 2_000_000, 600)) {
+    const healthy = libraryServer({ "1": [], "2": rows });
+    return vi.spyOn(client, "makeRequest").mockImplementation(async (path, params = {}) => {
+      if (failed.some((key) => path === `/library/sections/${key}/all`)) throw new Error("library timeout");
       return healthy(path, params);
     });
+  }
 
-    const result = parse(await tools.getRecentlyWatched(LIMIT));
+  describe.each([
+    { tool: "get_recently_watched", args: {}, field: "recentlyWatched" },
+    { tool: "get_watch_history", args: {}, field: "watchHistory" },
+    { tool: "get_fully_watched", args: {}, field: "fullyWatched" },
+    { tool: "get_popular_content", args: { metric: "recent" }, field: "popularContent" },
+    { tool: "get_popular_content", args: { metric: "plays" }, field: "popularContent" },
+  ])("$tool $args", ({ tool, args, field }) => {
+    const run = () => createPlexToolRegistry(tools).handle(tool, args);
 
-    expect(fromLibraryOne(result.recentlyWatched)).toEqual([]);
-    expect(keysOf(result.recentlyWatched)).toEqual(topOf("2", LIMIT));
-    expect(result.scanCapped).toBeUndefined();
+    it("logs the failed library and reports the available rows as partial", async () => {
+      failLibraryReads(["1"]);
+      const result = parse(await run());
+      expect(result.scanCapped).toBe(true);
+      expect(keysOf(result[field])).toEqual(topOf("2", 2));
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringMatching(/library 1.*library timeout/));
+    });
+
+    it("reports an error when every queried library fails", async () => {
+      failLibraryReads(["1", "2"]);
+      if (tool === "get_popular_content") {
+        await expect(run()).rejects.toThrow(/Error getting popular content/);
+      } else {
+        const result = parse(await run());
+        expect(result.error).toMatch(/not available/i);
+        expect(result[field]).toEqual([]);
+      }
+      for (const key of ["1", "2"]) {
+        expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining(`library ${key}: library timeout`));
+      }
+    });
+
+    it("accepts a successful empty library alongside a failure", async () => {
+      failLibraryReads(["1"], []);
+      const result = parse(await run());
+      expect(result).toMatchObject({ scanCapped: true, [field]: [] });
+      expect(result.error).toBeUndefined();
+    });
+
+    it("accepts a server with no libraries", async () => {
+      serve({});
+      const result = parse(await run());
+      expect(result[field]).toEqual([]);
+      expect(result.scanCapped).toBeUndefined();
+      expect(result.error).toBeUndefined();
+    });
+  });
+
+  it("advertises the recency metric and the existing duration spelling", () => {
+    const popular = PLEX_TOOL_SCHEMAS.find((schema) => schema.name === "get_popular_content");
+    const metrics = popular?.inputSchema.properties as { metric: { enum: string[] } };
+    expect(metrics.metric.enum).toEqual(expect.arrayContaining(["plays", "recent", "duration"]));
+  });
+
+  it("counts only the library requested by get_fully_watched", async () => {
+    const calls = failLibraryReads(["1"]);
+    const result = parse(await tools.getFullyWatched("1"));
+    expect(result.error).toBe("Fully watched data not available");
+    expect(calls.mock.calls.some(([path]) => path === "/library/sections/2/all")).toBe(false);
   });
 });
 

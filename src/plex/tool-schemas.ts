@@ -273,15 +273,15 @@ const GET_LIBRARY_STATS_SCHEMA = {
 
 const GET_POPULAR_CONTENT_SCHEMA = {
   name: "get_popular_content",
-  description: "Get most popular content by plays or duration",
+  description: "Get most popular content by play count or most recent view",
   inputSchema: {
     type: "object" as const,
     properties: {
       timeRange: { type: "number", description: "Time range in days (default: 30)", default: 30 },
       metric: {
         type: "string",
-        description: "Sort by plays or total duration",
-        enum: ["plays", "duration"],
+        description: "Sort by play count (plays) or most recent view (recent). The legacy duration option also sorts by recency.",
+        enum: ["plays", "recent", "duration"],
         default: "plays",
       },
       mediaType: {
@@ -451,13 +451,15 @@ const DELETE_PLAYLIST_SCHEMA = {
 
 const ADD_TO_WATCHLIST_SCHEMA = {
   name: "add_to_watchlist",
-  description: "Add a local Plex movie or show to the account watchlist (requires PLEX_ENABLE_MUTATIVE_OPS=true)",
+  description: "Add a local or Discover movie or show to the account watchlist (requires PLEX_ENABLE_MUTATIVE_OPS=true)",
   inputSchema: {
     type: "object" as const,
     properties: {
-      ratingKey: { type: "string", description: "Local Plex rating key for a matched movie or show" },
+      ratingKey: { type: "string", description: "Local numeric Plex rating key for a matched movie or show" },
+      plexGuid: { type: "string", description: "Global Plex GUID, such as plex://movie/5d77682496b655001fdc7b4e" },
+      globalRatingKey: { type: "string", description: "Bare ratingKey from a Plex Discover movie or show" },
     },
-    required: ["ratingKey"],
+    oneOf: [{ required: ["ratingKey"] }, { required: ["plexGuid"] }, { required: ["globalRatingKey"] }],
   },
 };
 

@@ -3,6 +3,7 @@ import { decode } from "@toon-format/toon";
 import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { PlexTools } from "../plex/tools.js";
+import { createPlexToolRegistry } from "../plex/tool-registry.js";
 import { PlexClient } from "../plex/client.js";
 import { SUMMARY_PREVIEW_LENGTH, DEFAULT_LIMITS, PLEX_EXPORT_TIMEOUT } from "../plex/constants.js";
 import { ErrorCode } from "@modelcontextprotocol/sdk/types.js";
@@ -255,6 +256,29 @@ describe("PlexTools", () => {
         "PUT"
       );
       expect(result).toMatchObject({ updated: true, ratingKey: "42", plexGuid: "plex://movie/abc123" });
+    });
+
+    it.each([
+      { plexGuid: "plex://movie/abc123" },
+      { plexGuid: "plex://show/abc123" },
+      { globalRatingKey: "abc123" },
+    ])("adds a Discover item directly from %j", async (args) => {
+      const registry = createPlexToolRegistry(tools, { includeMutative: true });
+      const result = parseResponse(await registry.handle("add_to_watchlist", args));
+      expect(result).toMatchObject({ updated: true, ...args });
+      expect(client.makeDiscoverRequest).toHaveBeenCalledWith("/actions/addToWatchlist", { ratingKey: "abc123" }, "PUT");
+      expect(client.makeRequest).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      {}, { ratingKey: "42", globalRatingKey: "abc123" }, { plexGuid: "", globalRatingKey: "abc123" },
+      { plexGuid: "plex://season/abc123" }, { plexGuid: "plex://movie/a b" }, { globalRatingKey: null },
+      { globalRatingKey: "plex://movie/abc123" }, { globalRatingKey: 123 }, { ratingKey: "abc123" }, { ratingKey: ["42"] },
+    ])("rejects invalid watchlist selectors %j before making a request", async (args) => {
+      const registry = createPlexToolRegistry(tools, { includeMutative: true });
+      await expect(registry.handle("add_to_watchlist", args)).rejects.toThrow();
+      expect(client.makeDiscoverRequest).not.toHaveBeenCalled();
+      expect(client.makeRequest).not.toHaveBeenCalled();
     });
 
     it("removes an account watchlist item directly by global Plex GUID", async () => {
