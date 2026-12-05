@@ -75,7 +75,7 @@ describe("a session that closes while reserve() is creating an export's file", (
 
       expect(path.dirname(second)).not.toBe(sessionDir);
       expect(await readdir(root)).toEqual([path.basename(path.dirname(second))]);
-      expect(await readdir(path.dirname(second))).toEqual(["b.json"]);
+      expect(await readdir(path.dirname(second))).toEqual(["b.json.part"]);
     } finally {
       await store.dispose();
     }
@@ -89,7 +89,7 @@ describe("a session that closes while reserve() is creating an export's file", (
       const second = await store.reserve("b.json");
 
       expect(path.dirname(second)).toBe(path.dirname(first));
-      expect((await readdir(path.dirname(first))).sort()).toEqual(["a.json", "b.json"]);
+      expect((await readdir(path.dirname(first))).sort()).toEqual(["a.json.part", "b.json.part"]);
     } finally {
       await store.dispose();
     }

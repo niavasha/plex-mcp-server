@@ -9,10 +9,20 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ErrorCode, McpError, ResourceListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
-import { ExportStore, registerExportResources, sweepExpiredExports } from "../plex/export-store.js";
+import {
+  EXPORT_PART_STALE_MS,
+  ExportStore,
+  exportHeartbeatIntervalMs,
+  registerExportResources,
+  startExportHeartbeat,
+  sweepExpiredExports,
+} from "../plex/export-store.js";
 import { protocolVersionOf, toWireResponse } from "../plex/tool-registry.js";
 import { PlexTools } from "../plex/tools.js";
 import type { PlexClient } from "../plex/client.js";
+
+/** reserve() returns the ".part" path an export is written to. publish() renames it to this. */
+const publishedPath = (reservedPath: string) => reservedPath.replace(/\.part$/, "");
 
 const exists = (file: string) =>
   access(file).then(
@@ -73,7 +83,7 @@ describe("ExportStore", () => {
 
       expect(small.list()).toEqual(kept);
       await expect(small.read(oldest.uri)).rejects.toThrow(/Unknown resource/);
-      expect((await readdir(path.dirname(await small.reserve("x.json")))).sort()).toEqual(["b.json", "c.json", "x.json"]);
+      expect((await readdir(path.dirname(await small.reserve("x.json")))).sort()).toEqual(["b.json", "c.json", "x.json.part"]);
     } finally {
       await small.dispose();
     }
@@ -118,7 +128,7 @@ describe("ExportStore", () => {
     const filePath = await store.reserve("a.json");
     await writeFile(filePath, "[]");
     const file = await store.publish("a.json");
-    await rm(filePath);
+    await rm(publishedPath(filePath));
 
     const error = await store.read(file.uri).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(McpError);
@@ -132,8 +142,8 @@ describe("ExportStore", () => {
     await writeFile(filePath, "[]");
     const file = await store.publish("a.json");
     // Reading a directory fails with EISDIR, whose message names the path.
-    await rm(filePath);
-    await mkdir(filePath);
+    await rm(publishedPath(filePath));
+    await mkdir(publishedPath(filePath));
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
     try {
@@ -472,6 +482,21 @@ describe("export lifetime", () => {
     }
   });
 
+  it("clamps the lifetime to 30 days", () => {
+    const saved = process.env.PLEX_EXPORT_MAX_AGE_SECONDS;
+    const lifetime = (value: string) => {
+      process.env.PLEX_EXPORT_MAX_AGE_SECONDS = value;
+      return new ExportStore().maxAgeMs;
+    };
+    try {
+      expect(lifetime(String(30 * 24 * 60 * 60))).toBe(30 * DAY_MS);
+      expect(lifetime("99999999999")).toBe(30 * DAY_MS);
+    } finally {
+      if (saved === undefined) delete process.env.PLEX_EXPORT_MAX_AGE_SECONDS;
+      else process.env.PLEX_EXPORT_MAX_AGE_SECONDS = saved;
+    }
+  });
+
   it("a store forgets and deletes an export once it is older than the lifetime", async () => {
     let clock = NOW;
     const store = new ExportStore({ root: dir, maxAgeMs: 7 * DAY_MS, now: () => clock });
@@ -641,6 +666,287 @@ describe("export lifetime", () => {
 
     expect(await exists(path.join(outside, "old.json"))).toBe(true);
   });
+
+  // #258 (a): a sweep with a short lifetime deleted another server's two-minute-old export.
+  describe("a sweeper judges a directory by the lifetime its name declares", () => {
+    const MINUTE_DAYS = 1 / (24 * 60);
+
+    it("keeps another server's export that is still within that server's longer lifetime", async () => {
+      const file = path.join(dir, "plex-mcp-exports-604800-aaaaaa", "session-a", "kept.json");
+      await writeAged(file, 2 * MINUTE_DAYS);
+
+      await sweepExpiredExports({ dir, maxAgeMs: 60_000, now: () => NOW });
+
+      expect(await exists(file)).toBe(true);
+    });
+
+    it("deletes an export past the declared lifetime, even when the sweeper's own is longer", async () => {
+      const file = path.join(dir, "plex-mcp-exports-60-bbbbbb", "session-a", "old.json");
+      await writeAged(file, 2 * MINUTE_DAYS);
+
+      await sweepExpiredExports({ dir, maxAgeMs: 7 * DAY_MS, now: () => NOW });
+
+      expect(await exists(file)).toBe(false);
+    });
+
+    it("clamps a declared lifetime to 30 days", async () => {
+      const expired = path.join(dir, "plex-mcp-exports-99999999999-dddddd", "session-a", "old.json");
+      const kept = path.join(dir, "plex-mcp-exports-99999999999-dddddd", "session-a", "kept.json");
+      await writeAged(expired, 31);
+      await writeAged(kept, 29);
+
+      await sweepExpiredExports({ dir, maxAgeMs: 60_000, now: () => NOW });
+
+      expect(await exists(expired)).toBe(false);
+      expect(await exists(kept)).toBe(true);
+    });
+
+    it("clamps a declared lifetime too large to be a safe integer", async () => {
+      const root = "plex-mcp-exports-99999999999999999999999-eeeeee";
+      const expired = path.join(dir, root, "session-a", "old.json");
+      const kept = path.join(dir, root, "session-a", "kept.json");
+      await writeAged(expired, 31);
+      await writeAged(kept, 29);
+
+      await sweepExpiredExports({ dir, maxAgeMs: 60_000, now: () => NOW });
+
+      expect(await exists(expired)).toBe(false);
+      expect(await exists(kept)).toBe(true);
+    });
+
+    it("uses its own lifetime for a directory that declares none", async () => {
+      const file = path.join(dir, "plex-mcp-exports-cccccc", "session-a", "old.json");
+      await writeAged(file, 2 * MINUTE_DAYS);
+
+      await sweepExpiredExports({ dir, maxAgeMs: 60_000, now: () => NOW });
+
+      expect(await exists(file)).toBe(false);
+    });
+
+    it.each([
+      ["90", "90"],
+      ["99999999999", String(30 * 24 * 60 * 60)],
+    ])("names the process directory after the lifetime the server uses (%s)", async (setting, declared) => {
+      const saved = process.env.PLEX_EXPORT_MAX_AGE_SECONDS;
+      process.env.PLEX_EXPORT_MAX_AGE_SECONDS = setting;
+      // The process directory is made once per module instance, with the setting of that moment.
+      vi.resetModules();
+      const fresh = await import("../plex/export-store.js");
+      const store = new fresh.ExportStore();
+      try {
+        const root = path.dirname(path.dirname(await store.reserve("a.json")));
+        expect(path.basename(root)).toMatch(new RegExp(`^plex-mcp-exports-${declared}-[A-Za-z0-9]{6}$`));
+      } finally {
+        await store.dispose();
+        if (saved === undefined) delete process.env.PLEX_EXPORT_MAX_AGE_SECONDS;
+        else process.env.PLEX_EXPORT_MAX_AGE_SECONDS = saved;
+      }
+    });
+  });
+
+  // Several servers on one machine can sweep the same temp directory in the same moment.
+  describe("sweepers that run at the same time", () => {
+    const MINUTE_DAYS = 1 / (24 * 60);
+    const sweepAt = (maxAgeMs: number) => sweepExpiredExports({ dir, maxAgeMs, now: () => NOW });
+
+    it("each keep what the owning server still serves, whichever lifetime the sweeper has", async () => {
+      const long = path.join(dir, "plex-mcp-exports-604800-aaaaaa", "session-a", "long.json");
+      const short = path.join(dir, "plex-mcp-exports-60-bbbbbb", "session-a", "short.json");
+      await writeAged(long, 2 * MINUTE_DAYS);
+      await writeAged(short, 2 * MINUTE_DAYS);
+
+      await Promise.all([sweepAt(60_000), sweepAt(7 * DAY_MS), sweepAt(60_000), sweepAt(1_000)]);
+
+      expect(await exists(long)).toBe(true);
+      expect(await exists(short)).toBe(false);
+    });
+
+    it("delete the same expired files and directories without failing or logging an error", async () => {
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const expired: string[] = [];
+        const kept: string[] = [];
+        for (let root = 0; root < 3; root++) {
+          for (let session = 0; session < 4; session++) {
+            const sessionDir = path.join(dir, `plex-mcp-exports-86400-r${root}`, `session-${session}`);
+            for (let file = 0; file < 5; file++) {
+              const old = path.join(sessionDir, `old-${file}.json`);
+              await writeAged(old, 2);
+              expired.push(old);
+            }
+            const fresh = path.join(sessionDir, "fresh.json");
+            await writeAged(fresh, 0);
+            kept.push(fresh);
+          }
+        }
+
+        await expect(Promise.all(Array.from({ length: 8 }, () => sweepAt(DAY_MS)))).resolves.toBeDefined();
+
+        for (const file of expired) expect(await exists(file)).toBe(false);
+        for (const file of kept) expect(await exists(file)).toBe(true);
+        expect(logged).not.toHaveBeenCalled();
+      } finally {
+        logged.mockRestore();
+      }
+    });
+
+    it("remove an old, empty directory once, and leave a directory that gained a file", async () => {
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const empty = path.join(dir, "plex-mcp-exports-86400-empty", "session-a");
+        await mkdir(empty, { recursive: true });
+        await age(empty, 2);
+        await age(path.dirname(empty), 2);
+        const busy = path.join(dir, "plex-mcp-exports-86400-busy", "session-a");
+        await mkdir(busy, { recursive: true });
+        await age(busy, 2);
+        await age(path.dirname(busy), 2);
+        await writeAged(path.join(busy, "fresh.json"), 0);
+        await age(busy, 2);
+
+        await Promise.all(Array.from({ length: 6 }, () => sweepAt(DAY_MS)));
+
+        expect(await exists(path.dirname(empty))).toBe(false);
+        expect(await exists(path.join(busy, "fresh.json"))).toBe(true);
+        expect(logged).not.toHaveBeenCalled();
+      } finally {
+        logged.mockRestore();
+      }
+    });
+
+    it("do not delete an export that is still being written, and it can be published afterwards", async () => {
+      const root = path.join(dir, "plex-mcp-exports-60-writer");
+      const store = new ExportStore({ root, maxAgeMs: 60_000 });
+      try {
+        const reserved = await store.reserve("a.json");
+        await writeFile(reserved, "[1]\n");
+        // Older than the lifetime, but touched within the stale time.
+        await age(reserved, 2 * MINUTE_DAYS);
+
+        await Promise.all(Array.from({ length: 6 }, () => sweepAt(60_000)));
+
+        expect(await exists(reserved)).toBe(true);
+        const file = await store.publish("a.json");
+        expect(await store.read(file.uri)).toBe("[1]\n");
+      } finally {
+        await store.dispose();
+      }
+    });
+  });
+
+  // #258 (b): a file reserved but still being written was deleted once its last write was
+  // older than the lifetime, which a short lifetime and a slow page request make likely.
+  describe("an export still being written", () => {
+    const MINUTE_DAYS = 1 / (24 * 60);
+    let store: ExportStore;
+    let root: string;
+
+    beforeEach(() => {
+      root = path.join(dir, "plex-mcp-exports-test");
+      store = new ExportStore({ root });
+    });
+
+    afterEach(async () => {
+      await store.dispose();
+    });
+
+    it("is written to a .part file that is neither listed nor readable, and renamed by publish()", async () => {
+      const reserved = await store.reserve("a.json");
+      await writeFile(reserved, "[1]\n");
+
+      expect(path.basename(reserved)).toBe("a.json.part");
+      expect(store.list()).toEqual([]);
+      await expect(store.read("plex-export:///a.json")).rejects.toThrow(/Unknown resource/);
+
+      const file = await store.publish("a.json");
+
+      expect(await exists(reserved)).toBe(false);
+      expect(await readdir(path.dirname(reserved))).toEqual(["a.json"]);
+      expect(await store.read(file.uri)).toBe("[1]\n");
+    });
+
+    it("survives a sweep whose lifetime it is older than, while its server keeps it fresh", async () => {
+      const reserved = await store.reserve("a.json");
+      await age(reserved, 2 * MINUTE_DAYS);
+
+      await sweepExpiredExports({ dir, maxAgeMs: 60_000, now: () => NOW });
+
+      expect(await exists(reserved)).toBe(true);
+    });
+
+    it("is deleted once nothing has touched it for the stale time, as a dead server leaves it", async () => {
+      const reserved = await store.reserve("a.json");
+      await age(reserved, 11 * MINUTE_DAYS);
+
+      await sweepExpiredExports({ dir, maxAgeMs: 7 * DAY_MS, now: () => NOW });
+
+      expect(await exists(reserved)).toBe(false);
+    });
+
+    it("is kept fresh by the heartbeat until it is stopped", async () => {
+      const reserved = await store.reserve("a.json");
+      // The real clock here, because the heartbeat touches the file with it.
+      const makeOld = () => utimes(reserved, new Date(Date.now() - DAY_MS), new Date(Date.now() - DAY_MS));
+      await makeOld();
+      const stop = startExportHeartbeat(reserved, 10);
+      try {
+        await vi.waitFor(async () => expect((await stat(reserved)).mtimeMs).toBeGreaterThan(Date.now() - 60_000));
+      } finally {
+        stop();
+      }
+      // A touch still in flight when the heartbeat stopped must land before the next check.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await makeOld();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      expect((await stat(reserved)).mtimeMs).toBeLessThan(Date.now() - 60_000);
+    });
+
+    it("beats twice per page wait, but at least every tenth of the stale time", () => {
+      const saved = process.env.PLEX_EXPORT_TIMEOUT_SECONDS;
+      try {
+        expect(EXPORT_PART_STALE_MS).toBe(300_000);
+        delete process.env.PLEX_EXPORT_TIMEOUT_SECONDS;
+        expect(exportHeartbeatIntervalMs()).toBe(30_000);
+        process.env.PLEX_EXPORT_TIMEOUT_SECONDS = "20";
+        expect(exportHeartbeatIntervalMs()).toBe(10_000);
+        // A page timeout longer than the stale time allows cannot slow the heartbeat down.
+        process.env.PLEX_EXPORT_TIMEOUT_SECONDS = "600";
+        expect(exportHeartbeatIntervalMs()).toBe(30_000);
+      } finally {
+        if (saved === undefined) delete process.env.PLEX_EXPORT_TIMEOUT_SECONDS;
+        else process.env.PLEX_EXPORT_TIMEOUT_SECONDS = saved;
+      }
+    });
+
+    it("does not fail the heartbeat when the file is gone", async () => {
+      const reserved = await store.reserve("a.json");
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      await rm(reserved);
+      const stop = startExportHeartbeat(reserved, 10);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(logged).not.toHaveBeenCalled();
+      } finally {
+        stop();
+        logged.mockRestore();
+      }
+    });
+
+    it("reports an error other than a missing file once, then stops", async () => {
+      const reserved = await store.reserve("a.json");
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      // A file is not a directory, so touching a path below it fails with ENOTDIR on every beat.
+      const stop = startExportHeartbeat(path.join(reserved, "below"), 10);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(logged).toHaveBeenCalledTimes(1);
+      } finally {
+        stop();
+        logged.mockRestore();
+      }
+    });
+  });
 });
 
 describe("registerExportResources", () => {
@@ -716,7 +1022,7 @@ describe("registerExportResources", () => {
     const file = await store.publish("a.json");
     await vi.waitFor(() => expect(notified).toHaveBeenCalledTimes(1));
 
-    await rm(filePath);
+    await rm(publishedPath(filePath));
 
     await expect(client.readResource({ uri: file.uri })).rejects.toThrow(/Unknown resource/);
     await vi.waitFor(() => expect(notified).toHaveBeenCalledTimes(2));
@@ -888,7 +1194,7 @@ describe("export_library over HTTP (export store)", () => {
       // The client can raise the limit, so this is not reported as a server fault.
       await expect(failed).rejects.toMatchObject({ code: ErrorCode.InvalidRequest });
       expect(small.list().map((file) => file.uri)).toEqual([first.uri]);
-      expect((await readdir(path.dirname(await small.reserve("x.json")))).sort()).toEqual([first.name, "x.json"].sort());
+      expect((await readdir(path.dirname(await small.reserve("x.json")))).sort()).toEqual([first.name, "x.json.part"].sort());
     } finally {
       await small.dispose();
     }
@@ -999,7 +1305,7 @@ describe("export_library over HTTP (export store)", () => {
     it("when the export file is gone before it is published", async () => {
       client.makeRequest.mockImplementationOnce(async () => {
         for (const name of await readdir(fileRoot, { recursive: true })) {
-          if (/[A-Za-z0-9]{32}\.json$/.test(name)) await rm(path.join(fileRoot, name));
+          if (/[A-Za-z0-9]{32}\.json\.part$/.test(name)) await rm(path.join(fileRoot, name));
         }
         return { MediaContainer: { totalSize: 1, Metadata: [movie] } };
       });
