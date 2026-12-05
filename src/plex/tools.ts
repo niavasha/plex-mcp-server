@@ -1789,7 +1789,7 @@ export class PlexTools {
     let addFailed = false;
     if (toAdd.length > 0) {
       try {
-        await this.editTagsForItem(ratingKey, libraryKey, item.type as string, tag, toAdd, false, locked);
+        await this.editTagsForItem(ratingKey, libraryKey, item, tag, toAdd, false, locked);
         success = true;
       } catch (error) {
         addFailed = true;
@@ -1804,7 +1804,7 @@ export class PlexTools {
       warnings.push(`Skipped removing ${tag} tags because adding the new ones failed`);
     } else if (toRemove.length > 0) {
       try {
-        await this.editTagsForItem(ratingKey, libraryKey, item.type as string, tag, toRemove, true, locked);
+        await this.editTagsForItem(ratingKey, libraryKey, item, tag, toRemove, true, locked);
         success = true;
       } catch (error) {
         warnings.push(`Failed removing ${tag} tags: ${this.getErrorMessage(error)}`);
@@ -1817,7 +1817,7 @@ export class PlexTools {
     let unlocked = false;
     if (desiredTags.length === 0 && toAdd.length === 0 && toRemove.length === 0 && this.isFieldLocked(item, tag)) {
       try {
-        await this.editTagsForItem(ratingKey, libraryKey, item.type as string, tag, [], false, false);
+        await this.editTagsForItem(ratingKey, libraryKey, item, tag, [], false, false);
         success = true;
         unlocked = true;
       } catch (error) {
@@ -1860,7 +1860,7 @@ export class PlexTools {
   private async editTagsForItem(
     ratingKey: string,
     libraryKey: string,
-    itemType: string,
+    item: Record<string, unknown>,
     tag: EditableTagType,
     items: string[],
     remove: boolean,
@@ -1869,14 +1869,21 @@ export class PlexTools {
     validatePlexId(libraryKey, "libraryKey");
     const params: Record<string, string | number> = {
       id: ratingKey,
-      type: this.getTaggableTypeId(itemType),
+      type: this.getTaggableTypeId(item, ratingKey),
       ...this.buildTagParams(tag, items, locked, remove),
     };
 
     await this.client.makeRequest(`/library/sections/${libraryKey}/all`, params, "PUT");
   }
 
-  private getTaggableTypeId(itemType: string): number {
+  private getTaggableTypeId(item: Record<string, unknown>, ratingKey: string): number {
+    const itemType = String(item.type);
+    if (itemType === "photo") {
+      const key = `/library/metadata/${ratingKey}`;
+      if (item.key === `${key}/children`) return PLEX_TAGGABLE_TYPE_IDS.photoalbum;
+      if (item.key === key && Array.isArray(item.Media) && item.Media.length > 0) return PLEX_TAGGABLE_TYPE_IDS.photo;
+      throw new Error("Cannot distinguish this photo from a photo album using its Plex metadata");
+    }
     if (!Object.hasOwn(PLEX_TAGGABLE_TYPE_IDS, itemType)) {
       throw new Error(
         `Unknown media type "${itemType}". Expected one of: ${Object.keys(PLEX_TAGGABLE_TYPE_IDS).join(", ")}`
