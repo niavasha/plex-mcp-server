@@ -9,6 +9,7 @@
  * the second client fail with "already initialized".
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import {
   createServer,
@@ -19,7 +20,15 @@ import {
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { CancelledNotificationSchema, isJSONRPCRequest, type RequestId } from "@modelcontextprotocol/sdk/types.js";
+import {
+  CancelledNotificationSchema,
+  isJSONRPCErrorResponse,
+  isJSONRPCNotification,
+  isJSONRPCRequest,
+  isJSONRPCResultResponse,
+  type JSONRPCMessage,
+  type RequestId,
+} from "@modelcontextprotocol/sdk/types.js";
 import { positiveIntFromEnv } from "./utils.js";
 
 export type TransportMode = "stdio" | "http";
@@ -88,6 +97,8 @@ export function readBody(req: IncomingMessage, maxBytes: number): Promise<string
 /** The subset of StreamableHTTPServerTransport the store depends on. */
 interface SessionTransport {
   sessionId?: string;
+  send(message: JSONRPCMessage): Promise<void>;
+  onmessage?: StreamableHTTPServerTransport["onmessage"];
   close(): Promise<void>;
   onclose?: (() => void) | undefined;
 }
@@ -95,12 +106,12 @@ interface SessionTransport {
 /** A POST to a session whose response is still open. */
 export interface OpenPost {
   res: TrackedResponse;
-  /** Its requests that still await a reply. Undefined until its body has been read. */
+  /** Its requests that still await a reply, and were not cancelled. Undefined until the SDK accepts its first message. */
   requestIds?: Set<RequestId>;
 }
 
 /** The parts of a POST's response the store uses. */
-type TrackedResponse = Pick<ServerResponse, "once" | "headersSent" | "writableEnded" | "writeHead" | "end">;
+type TrackedResponse = Pick<ServerResponse, "once" | "destroyed" | "headersSent" | "writableEnded" | "writeHead" | "end">;
 
 interface SessionEntry {
   transport: SessionTransport;
@@ -110,34 +121,16 @@ interface SessionEntry {
 }
 
 /**
- * Answers the POSTs a closed session's transport left open. In JSON response mode the
- * SDK's close() drops what it needs to answer a POST still waiting, a cancelled call's for
- * instance, so the POST would stay open until the client disconnected, and kept server
- * shutdown waiting on it. Only POSTs already handed to the SDK, whose body was recorded:
- * the handler answers one still being read itself, and must not find it answered.
+ * The SDK drops unfinished JSON response streams when a session closes. Finish
+ * those POSTs here. The request handler or the SDK writes every other response.
  */
 function answerOrphanedPosts(entry: SessionEntry): void {
   for (const { res, requestIds } of entry.openPosts) {
-    if (requestIds === undefined || res.headersSent || res.writableEnded) continue;
+    // An accepted POST with every reply handed off already belongs to the SDK's
+    // HTTP writer, even during the gap before it writes the response headers.
+    if (!requestIds?.size || res.destroyed || res.headersSent || res.writableEnded) continue;
     sendRpcError(res, 404, -32001, "Session not found or expired");
   }
-}
-
-/** The requests a POST body sends, and the earlier requests it cancels. */
-function readMessages(body: unknown): { requestIds: RequestId[]; cancelledIds: RequestId[] } {
-  const requestIds: RequestId[] = [];
-  const cancelledIds: RequestId[] = [];
-  for (const message of Array.isArray(body) ? body : [body]) {
-    if (isJSONRPCRequest(message)) {
-      requestIds.push(message.id);
-      continue;
-    }
-    const cancelled = CancelledNotificationSchema.safeParse(message);
-    if (cancelled.success && cancelled.data.params.requestId !== undefined) {
-      cancelledIds.push(cancelled.data.params.requestId);
-    }
-  }
-  return { requestIds, cancelledIds };
 }
 
 export interface SessionStoreOptions {
@@ -202,7 +195,7 @@ export class SessionStore {
    * A request can run longer than the idle timeout, a large export for instance, and the
    * sweeper used to close its session under it. Call it before the first await of the
    * request, so the response cannot close before the listener is attached, then pass the
-   * returned POST to recordBody() once its body is parsed. Unknown sessions are ignored.
+   * returned POST to recordMessage() as the SDK accepts messages. Unknown sessions are ignored.
    */
   trackRequest(id: string, res: TrackedResponse): OpenPost | undefined {
     const entry = this.sessions.get(id);
@@ -210,26 +203,69 @@ export class SessionStore {
     const post: OpenPost = { res };
     entry.openPosts.add(post);
     res.once("close", () => {
+      if (!res.writableEnded) {
+        // A dropped POST abandons only its own unfinished requests. Tell the SDK to
+        // abort their handlers and finish the batch so it can release its stream.
+        for (const requestId of post.requestIds ?? []) {
+          entry.transport.onmessage?.({
+            jsonrpc: "2.0",
+            method: "notifications/cancelled",
+            params: { requestId, reason: "HTTP client disconnected" },
+          });
+          this.answerCancelled(entry, post, requestId);
+        }
+      }
       entry.openPosts.delete(post);
       entry.lastActivity = this.now();
     });
     return post;
   }
 
+  /** Track only messages the HTTP transport accepted and dispatched to this session. */
+  recordMessage(id: string, post: OpenPost | undefined, message: JSONRPCMessage): void {
+    const entry = this.sessions.get(id);
+    if (!entry || !post) return;
+    post.requestIds ??= new Set();
+    if (isJSONRPCRequest(message)) {
+      post.requestIds.add(message.id);
+      return;
+    }
+    if (!isJSONRPCNotification(message) || message.method !== "notifications/cancelled") return;
+    const cancel = CancelledNotificationSchema.safeParse(message);
+    if (!cancel.success || cancel.data.params.requestId === undefined) return;
+    const requestId = cancel.data.params.requestId;
+    for (const open of entry.openPosts) {
+      if (open.requestIds?.has(requestId)) this.answerCancelled(entry, open, requestId);
+    }
+  }
+
   /**
-   * Records what a POST's body holds: the requests that keep its session busy until they
-   * are answered, and the cancellations that stop earlier ones from doing so. The server
-   * never answers a cancelled request, so its POST stays open until the session closes,
-   * and used to keep the session from ever expiring. Unknown sessions are ignored.
+   * Records that the server replied to a request, so a later cancellation of it is not
+   * answered a second time. Counts as activity when a POST still awaited the request: its
+   * response is still being written. Unknown sessions are ignored.
    */
-  recordBody(id: string, post: OpenPost | undefined, body: unknown): void {
+  recordReply(id: string, requestId: RequestId): OpenPost | undefined {
     const entry = this.sessions.get(id);
     if (!entry) return;
-    const { requestIds, cancelledIds } = readMessages(body);
-    if (post) post.requestIds = new Set(requestIds);
-    for (const cancelled of cancelledIds) {
-      for (const open of entry.openPosts) open.requestIds?.delete(cancelled);
+    for (const open of entry.openPosts) {
+      if (open.requestIds?.delete(requestId)) {
+        entry.lastActivity = this.now();
+        return open;
+      }
     }
+  }
+
+  private answerCancelled(entry: SessionEntry, post: OpenPost, requestId: RequestId): void {
+    post.requestIds?.delete(requestId);
+    // -32800 is the code the Language Server Protocol gives a cancelled request; MCP has none.
+    const error = { code: -32800, message: "Request cancelled" };
+    entry.transport.send({ jsonrpc: "2.0", id: requestId, error }).catch((cause) => {
+      // The client chose the request id: log it as an argument, not in the format string, without
+      // line breaks. The session id is the transport's own, not the client's header.
+      const loggable = String(requestId).replace(/[\r\n]/g, " ");
+      console.error("Session %s: could not answer cancelled request %s:", entry.transport.sessionId, loggable, cause);
+      endFailedReply(post.res);
+    });
   }
 
   private isBusy(entry: SessionEntry): boolean {
@@ -321,6 +357,13 @@ function sendRpcError(res: Pick<ServerResponse, "writeHead" | "end">, status: nu
   sendJson(res, status, { jsonrpc: "2.0", error: { code, message }, id: null });
 }
 
+/** A rejected SDK send cannot complete its JSON response. Release that POST. */
+function endFailedReply(res: TrackedResponse): void {
+  if (!res.destroyed && !res.headersSent && !res.writableEnded) {
+    sendRpcError(res, 500, -32603, "Failed to send response");
+  }
+}
+
 export interface McpHandlerOptions {
   /** Called once per new session to build a dedicated Server instance. */
   getServer: () => Server;
@@ -341,6 +384,10 @@ export function createMcpRequestHandler(options: McpHandlerOptions) {
   const { getServer, serverName, store } = options;
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
   const mcpPath = normalizeMcpPath(options.mcpPath ?? DEFAULT_MCP_PATH);
+
+  // SDK onmessage runs inside handleRequest, after HTTP validation and stream registration.
+  // Keep the originating POST even when several handlers share one session.
+  const currentPost = new AsyncLocalStorage<OpenPost | undefined>();
 
   return async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
@@ -408,13 +455,13 @@ export function createMcpRequestHandler(options: McpHandlerOptions) {
 
     // ── Existing session ──────────────────────────────────────────────────
     if (sessionId) {
-      store.recordBody(sessionId, post, body);
       const transport = store.get(sessionId);
       if (!transport) {
         sendRpcError(res, 404, -32001, "Session not found or expired");
         return;
       }
-      await (transport as StreamableHTTPServerTransport).handleRequest(req, res, body);
+      if (res.destroyed) return;
+      await currentPost.run(post, () => (transport as StreamableHTTPServerTransport).handleRequest(req, res, body));
       return;
     }
 
@@ -433,8 +480,39 @@ export function createMcpRequestHandler(options: McpHandlerOptions) {
       if (transport.sessionId) store.close(transport.sessionId);
     };
 
+    // The SDK has no reply hook. Patch send() so the store knows which requests already have a
+    // reply: a response closes only when its whole batch is answered, too late to stop a cancel
+    // arriving meanwhile from being answered a second time.
+    const send = transport.send.bind(transport);
+    transport.send = async (message, sendOptions) => {
+      const isReply = isJSONRPCResultResponse(message) || isJSONRPCErrorResponse(message);
+      // Mark the handoff before an await can let close() replace the completed reply.
+      const post = transport.sessionId && isReply && message.id !== undefined
+        ? store.recordReply(transport.sessionId, message.id)
+        : undefined;
+      try {
+        await send(message, sendOptions);
+      } catch (error) {
+        if (post) endFailedReply(post.res);
+        throw error;
+      }
+    };
+
     // A dedicated Server per session — the whole point of the session map.
     await getServer().connect(transport);
+    const receive = transport.onmessage!;
+    transport.onmessage = (message, extra) => {
+      const post = currentPost.getStore();
+      const id = transport.sessionId;
+      const request = isJSONRPCRequest(message);
+      if (post && id && request) store.recordMessage(id, post, message);
+      receive(message, extra);
+      if (post && id && !request) {
+        // All requests in a batch are registered before cancellation takes effect,
+        // including a request following its cancellation in the same batch.
+        queueMicrotask(() => store.recordMessage(id, post, message));
+      }
+    };
     await transport.handleRequest(req, res, body);
 
     // sessionId is only assigned once the initialize request has been handled.
