@@ -1617,43 +1617,34 @@ export class PlexTools {
     limit: number = DEFAULT_LIMITS.popularContent
   ): Promise<MCPResponse> {
     try {
-      const librariesData = await this.client.makeRequest("/library/sections");
-      const libContainer = librariesData as { MediaContainer?: { Directory?: Record<string, unknown>[] } };
-      const libraries = libContainer.MediaContainer?.Directory || [];
-
       let allContent: Record<string, unknown>[] = [];
-      let scanCapped = false;
       const typeId = mediaType !== "all" ? this.client.getPlexTypeId(mediaType) : undefined;
       // The merge keeps the top `limit`, which one library may hold entirely, so each library
       // is asked for at least `limit` rows.
       const pageSize = Math.max(limit, PLEX_CONTAINER_SIZE);
 
-      for (const library of libraries) {
-        try {
-          const endpoint = `/library/sections/${library.key}/all`;
-          const params: Record<string, string | number> = {};
-          if (typeId !== undefined) {
-            params.type = typeId;
-          }
-
-          if (metric === "plays") {
-            // Most played first: views come first, so one page holds the top rows.
-            const contentData = await this.client.makeRequest(endpoint, {
-              ...params,
-              ...firstPage(pageSize),
-              sort: "viewCount:desc",
-            });
-            const container = contentData as { MediaContainer?: { Metadata?: Record<string, unknown>[] } };
-            allContent.push(...(container.MediaContainer?.Metadata || []));
-          } else {
-            const recent = await this.viewedByRecency(endpoint, params, limit);
-            allContent.push(...recent.rows);
-            scanCapped ||= recent.scanCapped;
-          }
-        } catch {
-          continue;
+      const scanCapped = await this.scanLibraries(async (library) => {
+        const endpoint = `/library/sections/${library.key}/all`;
+        const params: Record<string, string | number> = {};
+        if (typeId !== undefined) {
+          params.type = typeId;
         }
-      }
+
+        if (metric === "plays") {
+          // Most played first: views come first, so one page holds the top rows.
+          const contentData = await this.client.makeRequest(endpoint, {
+            ...params,
+            ...firstPage(pageSize),
+            sort: "viewCount:desc",
+          });
+          const container = contentData as { MediaContainer?: { Metadata?: Record<string, unknown>[] } };
+          allContent.push(...(container.MediaContainer?.Metadata || []));
+        } else {
+          const recent = await this.viewedByRecency(endpoint, params, limit);
+          allContent.push(...recent.rows);
+          return recent.scanCapped;
+        }
+      });
 
       let filteredContent = allContent.filter((item) => (item.viewCount as number) > 0);
 
@@ -2070,30 +2061,44 @@ export class PlexTools {
     );
   }
 
-  private async getRecentlyWatchedFromLibraries(limit: number, mediaType: string): Promise<MCPResponse> {
-    const librariesData = await this.client.makeRequest("/library/sections");
-    const libContainer = librariesData as { MediaContainer?: { Directory?: Record<string, unknown>[] } };
-    const libraries = libContainer.MediaContainer?.Directory || [];
-
-    let allRecentItems: Record<string, unknown>[] = [];
-    let scanCapped = false;
-    // Resolved outside the loop, whose catch would otherwise skip every library for a bad type.
-    const typeId = mediaType !== "all" ? this.client.getPlexTypeId(mediaType) : undefined;
-
-    for (const library of libraries) {
+  /** Returns true if a library was skipped or its reader reported a partial page scan. */
+  private async scanLibraries(
+    read: (library: Record<string, unknown>) => Promise<boolean | void>,
+    libraryKey?: string
+  ): Promise<boolean> {
+    const data = await this.client.makeRequest("/library/sections");
+    const { MediaContainer } = data as { MediaContainer?: { Directory?: Record<string, unknown>[] } };
+    let readAny = false;
+    let partial = false;
+    for (const library of MediaContainer?.Directory ?? []) {
+      if (libraryKey && String(library.key) !== libraryKey) continue;
       try {
-        const params: Record<string, string | number> = {};
-        if (typeId !== undefined) {
-          params.type = typeId;
-        }
-
-        const recent = await this.viewedByRecency(`/library/sections/${library.key}/all`, params, limit);
-        allRecentItems.push(...recent.rows);
-        scanCapped ||= recent.scanCapped;
-      } catch {
-        continue;
+        const capped = await read(library);
+        readAny = true;
+        if (capped) partial = true;
+      } catch (error) {
+        partial = true;
+        console.error(`Skipping Plex library ${library.key}: ${this.getErrorMessage(error)}`);
       }
     }
+    if (partial && !readAny) throw new Error("Unable to read any of the requested Plex libraries");
+    return partial;
+  }
+
+  private async getRecentlyWatchedFromLibraries(limit: number, mediaType: string): Promise<MCPResponse> {
+    let allRecentItems: Record<string, unknown>[] = [];
+    const typeId = mediaType !== "all" ? this.client.getPlexTypeId(mediaType) : undefined;
+
+    const scanCapped = await this.scanLibraries(async (library) => {
+      const params: Record<string, string | number> = {};
+      if (typeId !== undefined) {
+        params.type = typeId;
+      }
+
+      const recent = await this.viewedByRecency(`/library/sections/${library.key}/all`, params, limit);
+      allRecentItems.push(...recent.rows);
+      return recent.scanCapped;
+    });
 
     allRecentItems.sort((a, b) => ((b.lastViewedAt as number) || 0) - ((a.lastViewedAt as number) || 0));
     allRecentItems = allRecentItems.slice(0, limit);
@@ -2154,48 +2159,38 @@ export class PlexTools {
   }
 
   private async getWatchHistoryFromLibraries(limit: number, mediaType: string = "all"): Promise<MCPResponse> {
-    const librariesData = await this.client.makeRequest("/library/sections");
-    const libContainer = librariesData as { MediaContainer?: { Directory?: Record<string, unknown>[] } };
-    const libraries = libContainer.MediaContainer?.Directory || [];
-
     let allViewedItems: Record<string, unknown>[] = [];
-    let scanCapped = false;
-    // Resolved outside the loop, whose catch would otherwise skip every library for a bad type.
     const typeId = mediaType !== "all" ? this.client.getPlexTypeId(mediaType) : undefined;
 
-    for (const library of libraries) {
-      try {
-        const params: Record<string, string | number> = {};
-        if (typeId !== undefined) {
-          params.type = typeId;
-        }
-
-        const viewed = await this.viewedByRecency(`/library/sections/${library.key}/all`, params, limit);
-        scanCapped ||= viewed.scanCapped;
-
-        const historyItems = viewed.rows.map((item) => ({
-          ratingKey: item.ratingKey,
-          title: item.title,
-          type: item.type,
-          ...showContext(item),
-          year: item.year,
-          lastViewedAt: item.lastViewedAt,
-          viewCount: item.viewCount,
-          duration: item.duration,
-          viewOffset: item.viewOffset || 0,
-          library: library.title,
-          // Judged here, from the raw item: shows and seasons need their leaf counts.
-          completed:
-            isFullyWatched(item) &&
-            isContentCompleted(item.duration as number | undefined, item.viewOffset as number | undefined, item.viewCount as number | undefined),
-          progress: progressPercent(item),
-        }));
-
-        allViewedItems.push(...historyItems);
-      } catch {
-        continue;
+    const scanCapped = await this.scanLibraries(async (library) => {
+      const params: Record<string, string | number> = {};
+      if (typeId !== undefined) {
+        params.type = typeId;
       }
-    }
+
+      const viewed = await this.viewedByRecency(`/library/sections/${library.key}/all`, params, limit);
+
+      const historyItems = viewed.rows.map((item) => ({
+        ratingKey: item.ratingKey,
+        title: item.title,
+        type: item.type,
+        ...showContext(item),
+        year: item.year,
+        lastViewedAt: item.lastViewedAt,
+        viewCount: item.viewCount,
+        duration: item.duration,
+        viewOffset: item.viewOffset || 0,
+        library: library.title,
+        // Judged here, from the raw item: shows and seasons need their leaf counts.
+        completed:
+          isFullyWatched(item) &&
+          isContentCompleted(item.duration as number | undefined, item.viewOffset as number | undefined, item.viewCount as number | undefined),
+        progress: progressPercent(item),
+      }));
+
+      allViewedItems.push(...historyItems);
+      return viewed.scanCapped;
+    });
 
     allViewedItems.sort((a, b) => ((b.lastViewedAt as number) || 0) - ((a.lastViewedAt as number) || 0));
     allViewedItems = allViewedItems.slice(0, limit);
@@ -2214,45 +2209,35 @@ export class PlexTools {
     mediaType: string,
     limit: number
   ): Promise<MCPResponse> {
-    const librariesData = await this.client.makeRequest("/library/sections");
-    const libContainer = librariesData as { MediaContainer?: { Directory?: Record<string, unknown>[] } };
-    const libraries = libContainer.MediaContainer?.Directory || [];
-
     let allWatchedItems: Record<string, unknown>[] = [];
-    // Resolved outside the loop, whose catch would otherwise skip every library for a bad type.
     const typeId = mediaType !== "all" ? this.client.getPlexTypeId(mediaType) : undefined;
 
-    for (const library of libraries) {
-      try {
-        if (libraryKey && library.key !== libraryKey) continue;
-
-        // Ranked by plays, as the merge below is, so one library's first `limit` rows hold
-        // every row of its own that can reach the merged top `limit`. Unwatched rows sort last.
-        const params: Record<string, string | number> = {
-          ...firstPage(Math.max(1, limit)),
-          sort: "viewCount:desc",
-        };
-        if (typeId !== undefined) {
-          params.type = typeId;
-        }
-
-        const contentData = await this.client.makeRequest(`/library/sections/${library.key}/all`, params);
-        const container = contentData as { MediaContainer?: { Metadata?: Record<string, unknown>[] } };
-        const content = container.MediaContainer?.Metadata || [];
-
-        const watchedContent = content.filter(
-          (item) => (item.viewCount as number) > 0
-        );
-        allWatchedItems.push(...watchedContent);
-      } catch {
-        continue;
+    const scanCapped = await this.scanLibraries(async (library) => {
+      // Ranked by plays, as the merge below is, so one library's first `limit` rows hold
+      // every row of its own that can reach the merged top `limit`. Unwatched rows sort last.
+      const params: Record<string, string | number> = {
+        ...firstPage(Math.max(1, limit)),
+        sort: "viewCount:desc",
+      };
+      if (typeId !== undefined) {
+        params.type = typeId;
       }
-    }
+
+      const contentData = await this.client.makeRequest(`/library/sections/${library.key}/all`, params);
+      const container = contentData as { MediaContainer?: { Metadata?: Record<string, unknown>[] } };
+      const content = container.MediaContainer?.Metadata || [];
+
+      const watchedContent = content.filter(
+        (item) => (item.viewCount as number) > 0
+      );
+      allWatchedItems.push(...watchedContent);
+    }, libraryKey);
 
     allWatchedItems.sort((a, b) => ((b.viewCount as number) || 0) - ((a.viewCount as number) || 0));
     allWatchedItems = allWatchedItems.slice(0, limit);
 
     return jsonResponse({
+      ...(scanCapped && { scanCapped: true }),
       fullyWatched: allWatchedItems.map((item) => ({
         ratingKey: item.ratingKey,
         title: item.title,

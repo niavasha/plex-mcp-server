@@ -273,15 +273,15 @@ const GET_LIBRARY_STATS_SCHEMA = {
 
 const GET_POPULAR_CONTENT_SCHEMA = {
   name: "get_popular_content",
-  description: "Get most popular content by plays or duration",
+  description: "Get most popular content by play count or most recent view",
   inputSchema: {
     type: "object" as const,
     properties: {
       timeRange: { type: "number", description: "Time range in days (default: 30)", default: 30 },
       metric: {
         type: "string",
-        description: "Sort by plays or total duration",
-        enum: ["plays", "duration"],
+        description: "Sort by play count (plays) or most recent view (recent). The legacy duration option also sorts by recency.",
+        enum: ["plays", "recent", "duration"],
         default: "plays",
       },
       mediaType: {
