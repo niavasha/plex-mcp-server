@@ -146,7 +146,25 @@ describe.skipIf(process.platform === "win32")("ExportStore when the temp directo
     const second = await store.reserve("b.json");
 
     expect(path.dirname(second)).not.toBe(first);
-    expect(await real.readdir(path.dirname(second))).toEqual(["b.json"]);
+    expect(await real.readdir(path.dirname(second))).toEqual(["b.json.part"]);
+    await store.dispose();
+  });
+
+  // The sweeper also removes the process directory once the session directory is gone and
+  // it is old and empty, because only session directories count as live.
+  it("creates the root and the session directory again when both disappear before the export's file is created", async () => {
+    const store = new ExportStore({ root });
+    const first = path.dirname(await store.reserve("a.json"));
+    vi.mocked(fs.writeFile).mockImplementationOnce(async (file, ...rest) => {
+      await real.rm(root, { recursive: true });
+      return real.writeFile(file as string, ...(rest as [string]));
+    });
+
+    const second = await store.reserve("b.json");
+
+    expect(path.dirname(second)).not.toBe(first);
+    expect(path.dirname(path.dirname(second))).toBe(root);
+    expect(await real.readdir(path.dirname(second))).toEqual(["b.json.part"]);
     await store.dispose();
   });
 });
