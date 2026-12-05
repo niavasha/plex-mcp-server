@@ -41,6 +41,8 @@ export const EXPORT_MIME_TYPE = "application/json";
 export const EXPORT_MAX_BYTES_ENV_VAR = "PLEX_EXPORT_MAX_BYTES";
 /** Space a session's exports may take together unless PLEX_EXPORT_MAX_BYTES says otherwise. */
 export const DEFAULT_EXPORT_MAX_BYTES = 256 * 1024;
+/** Maximum number of published exports kept by one HTTP session by default. */
+export const DEFAULT_EXPORT_MAX_FILES = 64;
 
 export const EXPORT_MAX_AGE_ENV_VAR = "PLEX_EXPORT_MAX_AGE_SECONDS";
 /** How long an export is kept unless PLEX_EXPORT_MAX_AGE_SECONDS says otherwise. */
@@ -168,6 +170,8 @@ export interface ExportStoreOptions {
   root?: string;
   /** Bytes the session's exports may take together. Defaults to PLEX_EXPORT_MAX_BYTES. */
   maxBytes?: number;
+  /** Maximum number of published exports. Defaults to PLEX_EXPORT_MAX_FILES. */
+  maxFiles?: number;
   /** How long an export is kept. Defaults to PLEX_EXPORT_MAX_AGE_SECONDS. */
   maxAgeMs?: number;
   /** Injectable clock, for testing expiry. */
@@ -317,11 +321,13 @@ export class ExportStore {
 
   /** Bytes the session's exports may take together. Publishing removes the oldest to stay within it. */
   readonly maxBytes: number;
+  readonly maxFiles: number;
   /** How long an export is kept after it was written. */
   readonly maxAgeMs: number;
 
   constructor(private readonly options: ExportStoreOptions = {}) {
     this.maxBytes = options.maxBytes ?? positiveIntFromEnv(EXPORT_MAX_BYTES_ENV_VAR, DEFAULT_EXPORT_MAX_BYTES);
+    this.maxFiles = options.maxFiles ?? positiveIntFromEnv("PLEX_EXPORT_MAX_FILES", DEFAULT_EXPORT_MAX_FILES);
     this.maxAgeMs = options.maxAgeMs ?? exportMaxAgeMs();
     this.now = options.now ?? Date.now;
   }
@@ -419,7 +425,7 @@ export class ExportStore {
 
   /**
    * Makes a fully written, reserved file readable by the client. Removes the session's
-   * oldest exports until all of them fit in maxBytes. A file that alone does not fit is
+   * oldest exports until they fit within the file and byte limits. A file that alone does not fit is
    * refused.
    */
   async publish(name: string): Promise<ExportFile> {
@@ -452,7 +458,7 @@ export class ExportStore {
     return file;
   }
 
-  /** Removes the oldest exports until the session's exports fit in maxBytes again. */
+  /** Evicts in publication order until both session limits are satisfied. */
   private async evictOldest(): Promise<void> {
     let total = 0;
     for (const { file } of this.files.values()) total += file.size;
@@ -460,14 +466,14 @@ export class ExportStore {
     // fits on its own, so the loop stops before reaching it.
     const evicted: string[] = [];
     for (const [uri, { file, filePath }] of this.files) {
-      if (total <= this.maxBytes) break;
+      if (total <= this.maxBytes && this.files.size <= this.maxFiles) break;
       this.files.delete(uri);
       total -= file.size;
       evicted.push(filePath);
     }
     for (const filePath of evicted) {
       await rm(filePath, { force: true }).catch((error) => {
-        console.error("Failed to remove an export over the session's space limit:", error);
+        console.error("Failed to remove an evicted export:", error);
       });
     }
   }

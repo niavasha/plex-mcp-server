@@ -104,6 +104,26 @@ describe("ExportStore", () => {
     }
   });
 
+  it("evicts the oldest published file when tiny exports reach the configured count", async () => {
+    vi.stubEnv("PLEX_EXPORT_MAX_FILES", "2");
+    const limited = new ExportStore({ root: fileRoot });
+    try {
+      const first = await limited.reserve("first.json");
+      await writeFile(first, "[]");
+      await limited.publish("first.json");
+      for (const name of ["second.json", "third.json"]) {
+        await writeFile(await limited.reserve(name), "[]");
+        await limited.publish(name);
+      }
+      expect(limited.list().map((file) => file.name)).toEqual(["second.json", "third.json"]);
+      expect((await readdir(path.dirname(first))).sort()).toEqual(["second.json", "third.json"]);
+      await expect(limited.read("plex-export:///first.json")).rejects.toMatchObject({ code: ErrorCode.InvalidParams });
+    } finally {
+      vi.unstubAllEnvs();
+      await limited.dispose();
+    }
+  });
+
   it("takes the limit from PLEX_EXPORT_MAX_BYTES, 256 KiB by default", () => {
     const saved = process.env.PLEX_EXPORT_MAX_BYTES;
     try {
