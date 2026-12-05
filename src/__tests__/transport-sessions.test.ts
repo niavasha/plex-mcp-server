@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { ListToolsRequestSchema, type JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import type { IncomingMessage } from "node:http";
 
 import {
@@ -219,12 +219,15 @@ describe("SessionStore", () => {
 
   describe("cancelled requests", () => {
     const call = (id: number) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "slow" } });
-    const cancel = (requestId: number) => ({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId } });
+    const cancel = (requestId: number) => ({ jsonrpc: "2.0" as const, method: "notifications/cancelled", params: { requestId } });
 
     /** Sends `body` to session x as one POST, which stays open until the returned emitter closes. */
     function send(store: SessionStore, body: unknown) {
       const res = fakeResponse();
-      store.recordBody("x", store.trackRequest("x", res as never), body);
+      const post = store.trackRequest("x", res as never);
+      for (const message of Array.isArray(body) ? body : [body]) {
+        store.recordMessage("x", post, message as JSONRPCMessage);
+      }
       return res;
     }
 
@@ -267,7 +270,7 @@ describe("SessionStore", () => {
 
     it("are ignored for an unknown session", () => {
       const store = makeStore();
-      expect(() => store.recordBody("missing", undefined, cancel(1))).not.toThrow();
+      expect(() => store.recordMessage("missing", undefined, cancel(1))).not.toThrow();
     });
 
     // A POST is answered only once every request in it has a reply, and a cancelled one never gets one.
@@ -323,11 +326,12 @@ describe("SessionStore", () => {
         const transport = fakeTransport("x");
         transport.send.mockRejectedValue(new Error("closed"));
         store.add(transport as never);
-        send(store, call(1));
+        const response = send(store, call(1));
         send(store, cancel(1));
         await vi.waitFor(() =>
           expect(errors).toHaveBeenCalledWith(expect.stringContaining("%s"), "x", "1", expect.any(Error))
         );
+        expect(response.writeHead).toHaveBeenCalledWith(500, expect.any(Object));
       } finally {
         errors.mockRestore();
       }
@@ -357,7 +361,7 @@ describe("SessionStore", () => {
     it("count as activity", () => {
       const store = makeStore({ idleTimeoutMs: 300_000 });
       store.add(fakeTransport("x") as never);
-      store.recordBody("x", store.trackRequest("x", fakeResponse() as never), { jsonrpc: "2.0", id: 1, method: "tools/call" });
+      store.recordMessage("x", store.trackRequest("x", fakeResponse() as never), { jsonrpc: "2.0", id: 1, method: "tools/call" });
       clock += 600_000;
       store.recordReply("x", 1);
       clock += 300_000;
@@ -381,13 +385,13 @@ describe("SessionStore", () => {
 
   // The SDK's close() never answers a POST still waiting, so it stayed open until the client left.
   describe("closing a session answers its POSTs the SDK left open", () => {
-    const call = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "slow" } };
+    const call = { jsonrpc: "2.0" as const, id: 1, method: "tools/call", params: { name: "slow" } };
 
     it("with a 404, like any request to a closed session", async () => {
       const store = makeStore();
       store.add(fakeTransport("x") as never);
       const res = fakeResponse();
-      store.recordBody("x", store.trackRequest("x", res as never), call);
+      store.recordMessage("x", store.trackRequest("x", res as never), call);
 
       store.close("x");
 
@@ -401,7 +405,7 @@ describe("SessionStore", () => {
       const reading = fakeResponse();
       store.trackRequest("x", reading as never);
       const answered = Object.assign(fakeResponse(), { headersSent: true });
-      store.recordBody("x", store.trackRequest("x", answered as never), call);
+      store.recordMessage("x", store.trackRequest("x", answered as never), call);
 
       store.close("x");
       await new Promise((resolve) => setImmediate(resolve));
@@ -416,7 +420,7 @@ describe("SessionStore", () => {
     const store = makeStore({ idleTimeoutMs: 300_000 });
     store.add(fakeTransport("x") as never);
     const res = fakeResponse();
-    store.recordBody("x", store.trackRequest("x", res as never), { jsonrpc: "2.0", method: "notifications/initialized" });
+    store.recordMessage("x", store.trackRequest("x", res as never), { jsonrpc: "2.0", method: "notifications/initialized" });
     clock += 300_001;
     expect(store.sweep()).toEqual(["x"]);
   });
@@ -736,30 +740,40 @@ describe("a request that outlasts the idle timeout over the real HTTP handler", 
   let clock: number;
   let store: SessionStore;
   let entered: () => void;
+  let signals: Map<string | number, AbortSignal>;
   let waiting: (() => void)[];
   // Frees every call waiting, a batch's included.
   const release = () => waiting.splice(0).forEach((resolve) => resolve());
 
-  const post = (body: unknown, sessionId?: string) =>
+  const post = (
+    body: unknown,
+    sessionId?: string,
+    options?: { signal?: AbortSignal; headers?: Record<string, string> }
+  ) =>
     fetch(`${baseUrl}/mcp`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Accept: "application/json, text/event-stream",
+        ...options?.headers,
         ...(sessionId ? { "mcp-session-id": sessionId } : {}),
       },
       body: JSON.stringify(body),
+      signal: options?.signal,
     });
 
   beforeEach(async () => {
     clock = 1_000_000;
     waiting = [];
+    signals = new Map();
+    entered = () => {};
     store = new SessionStore({ idleTimeoutMs: 300_000, now: () => clock });
     const handler = createMcpRequestHandler({
       getServer: () => {
         const server = buildTestServer();
         // tools/list waits until the test lets it finish.
-        server.setRequestHandler(ListToolsRequestSchema, async () => {
+        server.setRequestHandler(ListToolsRequestSchema, async (_request, extra) => {
+          signals.set(extra.requestId, extra.signal);
           entered();
           await new Promise<void>((resolve) => waiting.push(resolve));
           return { tools: [] };
@@ -775,18 +789,24 @@ describe("a request that outlasts the idle timeout over the real HTTP handler", 
   });
 
   afterEach(async () => {
+    release();
     store.closeAll();
     await new Promise<void>((resolve) => httpServer.close(() => resolve()));
   });
 
-  it("keeps its session until it ends, then counts idle time from its end", async () => {
+  async function initialize(): Promise<string> {
     const init = await post({
       jsonrpc: "2.0",
       method: "initialize",
       id: 1,
       params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1.0" } },
     });
-    const sessionId = init.headers.get("mcp-session-id")!;
+    expect(init.status).toBe(200);
+    return init.headers.get("mcp-session-id")!;
+  }
+
+  it("keeps its session until it ends, then counts idle time from its end", async () => {
+    const sessionId = await initialize();
     const handlerEntered = new Promise<void>((resolve) => (entered = resolve));
 
     const slow = post({ jsonrpc: "2.0", method: "tools/list", id: 2 }, sessionId);
@@ -802,13 +822,7 @@ describe("a request that outlasts the idle timeout over the real HTTP handler", 
   });
 
   it("stops keeping its session once the client cancels it", async () => {
-    const init = await post({
-      jsonrpc: "2.0",
-      method: "initialize",
-      id: 1,
-      params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1.0" } },
-    });
-    const sessionId = init.headers.get("mcp-session-id")!;
+    const sessionId = await initialize();
     const handlerEntered = new Promise<void>((resolve) => (entered = resolve));
 
     const slow = post({ jsonrpc: "2.0", method: "tools/list", id: 2 }, sessionId);
@@ -827,13 +841,7 @@ describe("a request that outlasts the idle timeout over the real HTTP handler", 
 
   // The SDK answers a batch only once every request in it has a reply, and a cancelled one never gets one.
   it("answers a batch's other requests when one was cancelled, and lets the session expire", async () => {
-    const init = await post({
-      jsonrpc: "2.0",
-      method: "initialize",
-      id: 1,
-      params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1.0" } },
-    });
-    const sessionId = init.headers.get("mcp-session-id")!;
+    const sessionId = await initialize();
     let entries = 0;
     const bothEntered = new Promise<void>((resolve) => {
       entered = () => {
@@ -861,6 +869,84 @@ describe("a request that outlasts the idle timeout over the real HTTP handler", 
     clock += 300_001;
     expect(store.sweep()).toEqual([sessionId]);
   });
+
+  it.each(["first", "last"])("finishes a batch with its cancellation %s", async (order) => {
+    const sessionId = await initialize();
+    const calls = [
+      { jsonrpc: "2.0", method: "tools/list", id: 2 },
+      { jsonrpc: "2.0", method: "ping", id: 3 },
+    ];
+    const cancel = { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 2 } };
+    const batch = order === "first" ? [cancel, ...calls] : [...calls, cancel];
+    const response = await post(batch, sessionId, { signal: AbortSignal.timeout(3000) });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual([
+      { jsonrpc: "2.0", id: 2, error: { code: -32800, message: "Request cancelled" } },
+      { jsonrpc: "2.0", id: 3, result: {} },
+    ]);
+  });
+
+  it("leaves a running request alone when the SDK rejects the cancellation POST", async () => {
+    const sessionId = await initialize();
+    const pending = post({ jsonrpc: "2.0", method: "tools/list", id: 2 }, sessionId);
+    await vi.waitFor(() => expect(signals.has(2)).toBe(true));
+    const rejected = await post(
+      { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 2 } },
+      sessionId,
+      { headers: { "Content-Type": "text/plain" } }
+    );
+    expect(rejected.status).toBe(415);
+    expect(signals.get(2)?.aborted).toBe(false);
+    release();
+    expect(await (await pending).json()).toMatchObject({ id: 2, result: { tools: [] } });
+  });
+
+  it("aborts every unfinished call on a dropped POST and serves the session's other POSTs", async () => {
+    const sessionId = await initialize();
+    const caller = new AbortController();
+    const call = (id: number) => ({ jsonrpc: "2.0", method: "tools/list", id });
+    const abandoned = post([call(2), call(3)], sessionId, { signal: caller.signal });
+    const other = post(call(4), sessionId);
+    await vi.waitFor(() => expect(signals.size).toBe(3));
+    caller.abort();
+    await expect(abandoned).rejects.toThrow();
+    await vi.waitFor(() => {
+      expect(signals.get(2)?.aborted).toBe(true);
+      expect(signals.get(3)?.aborted).toBe(true);
+    });
+    expect(signals.get(4)?.aborted).toBe(false);
+    release();
+    expect(await (await other).json()).toMatchObject({ id: 4, result: { tools: [] } });
+    expect((await post({ jsonrpc: "2.0", method: "ping", id: 5 }, sessionId)).status).toBe(200);
+  });
+
+  it("terminates an unfinished POST when the client deletes its session", async () => {
+    const sessionId = await initialize();
+    const pending = post({ jsonrpc: "2.0", method: "tools/list", id: 2 }, sessionId);
+    await vi.waitFor(() => expect(signals.has(2)).toBe(true));
+    const deleted = await fetch(`${baseUrl}/mcp`, { method: "DELETE", headers: { "mcp-session-id": sessionId } });
+    expect(deleted.status).toBe(200);
+    expect((await pending).status).toBe(404);
+    expect(signals.get(2)?.aborted).toBe(true);
+  });
+
+  it.each(["close", "closeAll"] as const)("flushes an SDK result when %s runs before the HTTP write", async (close) => {
+    const sessionId = await initialize();
+    const transport = store.get(sessionId)!;
+    const send = transport.send.bind(transport);
+    transport.send = (message) => {
+      const sent = send(message);
+      // The SDK now owns the response, but Node has not written its headers yet.
+      if (close === "close") store.close(sessionId);
+      else store.closeAll();
+      return sent;
+    };
+    const response = await post({ jsonrpc: "2.0", method: "ping", id: 2 }, sessionId);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ id: 2, result: {} });
+    expect(store.has(sessionId)).toBe(false);
+  });
+
 });
 
 describe("normalizeMcpPath", () => {

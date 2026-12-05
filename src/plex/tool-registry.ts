@@ -13,11 +13,9 @@ import { MCPResponse } from "./types.js";
 import { DEFAULT_LIMITS, isMutativeOpsEnabled, PLEX_MUTATIVE_OPS_ENV_VAR, PLEX_OWNER_ACCOUNT_ID } from "./constants.js";
 
 /**
- * `signal` aborts when the client cancels the call or the server closes the call's
- * transport, which over HTTP is when its session ends: on DELETE, idle expiry or shutdown.
- * A client that just goes away does not abort it. A dropped HTTP connection goes unnoticed
- * until its session ends, which a client that keeps using the session puts off, and over
- * stdio the SDK does not act on stdin closing.
+ * A call's signal aborts on client cancellation or transport closure. Over HTTP,
+ * disconnecting a POST cancels its outstanding calls. Ending a session through
+ * DELETE, idle expiry or shutdown cancels all of its calls.
  */
 type ToolHandler = (args: Record<string, unknown>, signal?: AbortSignal) => Promise<MCPResponse>;
 type TraktStatsProvider = {
