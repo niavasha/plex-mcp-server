@@ -12,10 +12,16 @@ const loop = process.env.SWEEP_LOOP === "1";
 let go!: () => void;
 const started = new Promise<void>((resolve) => (go = resolve));
 let stopped = false;
-createInterface({ input: process.stdin }).on("line", (line) => {
-  if (line === "go") go();
-  if (line === "stop") stopped = true;
-});
+createInterface({ input: process.stdin })
+  .on("line", (line) => {
+    if (line === "go") go();
+    if (line === "stop") stopped = true;
+  })
+  // The parent is gone or closed our stdin: stop instead of sweeping or waiting forever.
+  .on("close", () => {
+    go();
+    stopped = true;
+  });
 
 console.log("ready");
 await started;
