@@ -108,11 +108,11 @@ describe("update_metadata tag edits by item type", () => {
   });
 
   /** Run a genre edit on an item of the given Plex type and return the section PUTs it sent. */
-  async function genreEditOn(itemType: string) {
+  async function genreEditOn(itemType: string, metadata: Record<string, unknown> = {}) {
     const client = new PlexClient({ baseUrl: "http://localhost:32400", token: "test-token" });
     const request = vi.spyOn(client, "makeRequest").mockImplementation(async (endpoint: string) => {
       if (endpoint === "/library/metadata/42") {
-        return { MediaContainer: { Metadata: [{ type: itemType, librarySectionID: 1 }] } };
+        return { MediaContainer: { Metadata: [{ type: itemType, librarySectionID: 1, ...metadata }] } };
       }
       return {};
     });
@@ -132,14 +132,29 @@ describe("update_metadata tag edits by item type", () => {
     expect(puts[0][1]).toMatchObject({ id: "42", type: id });
   });
 
-  // "photo" covers albums too (Plex reports both as photo), and a wrong id would write nothing while reporting
-  // success, so photos must keep failing loudly until the right id for each can be told apart.
-  it.each(["person", "photo"])("refuses tag edits on %s items, without sending anything", async (itemType) => {
-    const { puts, response } = await genreEditOn(itemType);
+  it.each([
+    [{ key: "/library/metadata/42", Media: [{ Part: [{ id: 1 }] }] }, 13],
+    [{ key: "/library/metadata/42/children" }, 14],
+  ] as const)("resolves photo metadata %j to edit type %i", async (metadata, id) => {
+    const { puts } = await genreEditOn("photo", metadata);
+    expect(puts).toHaveLength(1);
+    expect(puts[0][1]).toMatchObject({ id: "42", type: id });
+  });
+
+  it.each([{}, { key: "/library/metadata/42" }, { key: "/library/metadata/99/children" }])(
+    "refuses ambiguous photo metadata %j", async (metadata) => {
+      const { puts, response } = await genreEditOn("photo", metadata);
+      expect(puts).toHaveLength(0);
+      expect(response.content[0].text).toContain("Cannot distinguish this photo");
+    }
+  );
+
+  it("refuses tag edits on an unknown type without sending anything", async () => {
+    const { puts, response } = await genreEditOn("person");
     expect(puts).toHaveLength(0);
     const body = JSON.parse((response.content as Array<{ text: string }>)[0].text);
     expect(body.tagResults[0]).toMatchObject({ success: false });
-    expect(body.tagResults[0].warnings[0]).toContain(`Unknown media type "${itemType}"`);
+    expect(body.tagResults[0].warnings[0]).toContain('Unknown media type "person"');
   });
 
   it("does not widen the types the listing tools accept", () => {

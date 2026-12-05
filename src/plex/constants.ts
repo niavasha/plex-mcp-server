@@ -48,14 +48,14 @@ export const PLEX_TYPE_IDS: Record<string, number> = {
  * kept separate so the listing tools don't start accepting these kinds.
  * collection (18) confirmed against a live server on 2026-10-31 (#209); clip (12)
  * is python-plexapi's SEARCHTYPES (plexapi/utils.py; Clip has TYPE = 'clip').
- * No photo entry, on purpose: Plex reports photo albums as type "photo" too
- * (python-plexapi's Photoalbum has TYPE = 'photo' but edits with 'photoalbum', 14),
- * so item.type alone can't pick 13 or 14. A wrong id is a silent no-op, so photos
- * and albums keep failing loudly until that can be checked against a photo library.
+ * Photos and their albums both report type "photo". The write path distinguishes
+ * the album's children key from an individual photo before consulting this map.
  */
 export const PLEX_TAGGABLE_TYPE_IDS: Record<string, number> = {
   ...PLEX_TYPE_IDS,
   clip: 12,
+  photo: 13,
+  photoalbum: 14,
   collection: 18,
 };
 

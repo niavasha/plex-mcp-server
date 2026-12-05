@@ -97,7 +97,6 @@ describe("SMART_PLAYLIST_LIBTYPE_IDS", () => {
 });
 
 describe("PLEX_TAGGABLE_TYPE_IDS", () => {
-  // collection checked live (#209); clip from python-plexapi SEARCHTYPES. No photo: albums also report type "photo".
   it("maps every item kind a tag edit can target to its Plex type id, and nothing else", () => {
     expect(PLEX_TAGGABLE_TYPE_IDS).toEqual({
       movie: 1,
@@ -108,6 +107,8 @@ describe("PLEX_TAGGABLE_TYPE_IDS", () => {
       album: 9,
       track: 10,
       clip: 12,
+      photo: 13,
+      photoalbum: 14,
       collection: 18,
     });
   });
