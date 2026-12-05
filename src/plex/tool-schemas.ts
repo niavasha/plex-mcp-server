@@ -451,13 +451,15 @@ const DELETE_PLAYLIST_SCHEMA = {
 
 const ADD_TO_WATCHLIST_SCHEMA = {
   name: "add_to_watchlist",
-  description: "Add a local Plex movie or show to the account watchlist (requires PLEX_ENABLE_MUTATIVE_OPS=true)",
+  description: "Add a local or Discover movie or show to the account watchlist (requires PLEX_ENABLE_MUTATIVE_OPS=true)",
   inputSchema: {
     type: "object" as const,
     properties: {
-      ratingKey: { type: "string", description: "Local Plex rating key for a matched movie or show" },
+      ratingKey: { type: "string", description: "Local numeric Plex rating key for a matched movie or show" },
+      plexGuid: { type: "string", description: "Global Plex GUID, such as plex://movie/5d77682496b655001fdc7b4e" },
+      globalRatingKey: { type: "string", description: "Bare ratingKey from a Plex Discover movie or show" },
     },
-    required: ["ratingKey"],
+    oneOf: [{ required: ["ratingKey"] }, { required: ["plexGuid"] }, { required: ["globalRatingKey"] }],
   },
 };
 

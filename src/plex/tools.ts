@@ -1126,17 +1126,31 @@ export class PlexTools {
     });
   }
 
-  async addToWatchlist(ratingKey: string): Promise<MCPResponse> {
+  async addToWatchlist(
+    input: string | { ratingKey?: string; plexGuid?: string; globalRatingKey?: string }
+  ): Promise<MCPResponse> {
     this.requireMutativeOpsEnabled("add_to_watchlist");
-    validatePlexId(ratingKey, "ratingKey");
-    const plexGuid = await this.getPlexGuid(ratingKey);
+    const { ratingKey, plexGuid, globalRatingKey } = typeof input === "string" ? { ratingKey: input } : input;
+    if ([ratingKey, plexGuid, globalRatingKey].filter((value) => value !== undefined).length !== 1) {
+      throw new McpError(ErrorCode.InvalidParams, "Provide exactly one of ratingKey, plexGuid or globalRatingKey");
+    }
 
-    await this.client.makeDiscoverRequest(
-      "/actions/addToWatchlist",
-      { ratingKey: this.getGlobalRatingKey(plexGuid) },
-      "PUT"
-    );
-    return jsonResponse({ updated: true, action: "add_to_watchlist", ratingKey, plexGuid });
+    let discoverKey: string;
+    let guid: string | undefined;
+    if (globalRatingKey !== undefined) {
+      if (typeof globalRatingKey !== "string" || !/^[A-Za-z0-9_-]+$/.test(globalRatingKey)) {
+        throw new McpError(ErrorCode.InvalidParams, "globalRatingKey must be a bare Plex Discover rating key");
+      }
+      discoverKey = globalRatingKey;
+    } else {
+      guid = plexGuid !== undefined
+        ? this.validatePlexGuid(plexGuid)
+        : await this.getPlexGuid(validatePlexId(typeof ratingKey === "string" ? ratingKey : undefined, "ratingKey"));
+      discoverKey = this.getGlobalRatingKey(guid);
+    }
+
+    await this.client.makeDiscoverRequest("/actions/addToWatchlist", { ratingKey: discoverKey }, "PUT");
+    return jsonResponse({ updated: true, action: "add_to_watchlist", ratingKey, plexGuid: guid, globalRatingKey });
   }
 
   async removeFromWatchlist(
@@ -1931,7 +1945,7 @@ export class PlexTools {
   }
 
   private validatePlexGuid(value: unknown): string {
-    if (typeof value !== "string" || !/^plex:\/\/(movie|show)\/[^/?#]+$/.test(value)) {
+    if (typeof value !== "string" || !/^plex:\/\/(movie|show)\/[A-Za-z0-9_-]+$/.test(value)) {
       throw new McpError(
         ErrorCode.InvalidRequest,
         "Watchlist items must be matched with the Plex Movie or Plex TV Series agent"

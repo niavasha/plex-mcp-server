@@ -326,7 +326,7 @@ export function createPlexToolRegistry(tools: PlexTools, options: ToolRegistryOp
   ));
 
   registry.register("add_to_watchlist", guardMutativeOp((args) =>
-    tools.addToWatchlist(args.ratingKey as string)
+    tools.addToWatchlist(args)
   ));
 
   registry.register("remove_from_watchlist", guardMutativeOp((args) =>
