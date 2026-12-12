@@ -111,13 +111,35 @@ const GET_ON_DECK_SCHEMA = {
 
 const GET_MEDIA_DETAILS_SCHEMA = {
   name: "get_media_details",
-  description: "Get detailed information about a specific media item",
+  description:
+    "Get detailed information about a specific media item. userRating is the token owner's own rating " +
+    "(0-10, null when they have not rated it); rating and audienceRating are critic and audience scores",
   inputSchema: {
     type: "object" as const,
     properties: {
       ratingKey: { type: "string", description: "The rating key of the media item" },
     },
     required: ["ratingKey"],
+  },
+};
+
+const GET_RATED_ITEMS_SCHEMA = {
+  name: "get_rated_items",
+  description:
+    "List the movies and shows the token owner has rated themselves, highest userRating first. " +
+    "userRating is their own 0-10 rating; rating and audienceRating are critic and audience scores. " +
+    "Unrated items are not listed, and watching an item does not rate it",
+  inputSchema: {
+    type: "object" as const,
+    properties: {
+      libraryKey: { type: "string", description: "Library section key (optional; default: all movie and show libraries)" },
+      type: {
+        type: "string",
+        description: "Item type (default: movie and show)",
+        enum: ["movie", "show", "season", "episode"],
+      },
+      limit: { type: "number", description: "Maximum number of items to return (default: 500)", default: 500 },
+    },
   },
 };
 
@@ -528,6 +550,7 @@ export const PLEX_CORE_TOOL_SCHEMAS = [
   GET_RECENTLY_ADDED_SCHEMA,
   GET_ON_DECK_SCHEMA,
   GET_MEDIA_DETAILS_SCHEMA,
+  GET_RATED_ITEMS_SCHEMA,
   GET_EDITABLE_FIELDS_SCHEMA,
   GET_PLAYLIST_ITEMS_SCHEMA,
   GET_PLAYLISTS_SCHEMA,
