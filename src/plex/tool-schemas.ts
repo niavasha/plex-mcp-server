@@ -126,7 +126,7 @@ const GET_MEDIA_DETAILS_SCHEMA = {
 const GET_RATED_ITEMS_SCHEMA = {
   name: "get_rated_items",
   description:
-    "List the movies and shows the token owner has rated themselves, highest userRating first. " +
+    "List the movies, shows and seasons the token owner has rated themselves, highest userRating first. " +
     "userRating is their own 0-10 rating; rating and audienceRating are critic and audience scores. " +
     "Unrated items are not listed, and watching an item does not rate it",
   inputSchema: {
@@ -135,7 +135,7 @@ const GET_RATED_ITEMS_SCHEMA = {
       libraryKey: { type: "string", description: "Library section key (optional; default: all movie and show libraries)" },
       type: {
         type: "string",
-        description: "Item type (default: movie and show)",
+        description: "Item type (default: movie, show and season)",
         enum: ["movie", "show", "season", "episode"],
       },
       limit: { type: "number", description: "Maximum number of items to return (default: 500)", default: 500 },

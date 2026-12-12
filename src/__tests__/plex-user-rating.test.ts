@@ -91,7 +91,7 @@ describe("userRating", () => {
   });
 
   describe("get_rated_items", () => {
-    it("lists rated movies and shows from every movie and show library, best first", async () => {
+    it("lists rated movies, shows and seasons from every movie and show library, best first", async () => {
       client.makeRequest.mockResolvedValue(SECTIONS);
       client.fetchAllPages.mockImplementation(async (endpoint: string, params: Record<string, unknown>) => {
         if (endpoint === "/library/sections/1/all" && params.type === 1) {
@@ -103,19 +103,24 @@ describe("userRating", () => {
         if (endpoint === "/library/sections/2/all" && params.type === 2) {
           return [{ ratingKey: "500", title: "A Show", type: "show", userRating: 9, audienceRating: 7.2 }];
         }
+        if (endpoint === "/library/sections/2/all" && params.type === 3) {
+          // Plex apps rate the season when a show has only one.
+          return [{ ratingKey: "77700", title: "Season 1", type: "season", parentTitle: "VisionQuest", parentRatingKey: "77699", index: 1, userRating: 7 }];
+        }
         return [];
       });
 
       const result = parse(await tools.getRatedItems());
 
-      expect(result.items.map((i: { title: string }) => i.title)).toEqual(["Tetris", "A Show", "Monkey Man"]);
-      expect(result.totalRated).toBe(3);
+      expect(result.items.map((i: { title: string }) => i.title)).toEqual(["Tetris", "A Show", "Monkey Man", "Season 1"]);
+      expect(result.totalRated).toBe(4);
       expect(result.items[0]).toMatchObject({ userRating: 10, rating: 8.1, library: "Films", type: "movie" });
       expect(result.items[1]).toMatchObject({ userRating: 9, library: "Séries TV", type: "show" });
+      expect(result.items[3]).toMatchObject({ type: "season", showTitle: "VisionQuest", showRatingKey: "77699", seasonNumber: 1, userRating: 7 });
 
-      // Only movie and show listings, each asked to filter on userRating server-side.
+      // Movie, show and season listings only, each asked to filter on userRating server-side.
       const calls = client.fetchAllPages.mock.calls;
-      expect(calls).toHaveLength(2);
+      expect(calls).toHaveLength(3);
       for (const [, params] of calls) expect(params).toMatchObject({ "userRating>>": 0 });
       expect(calls.map(([endpoint]) => endpoint)).not.toContain("/library/sections/5/all");
     });

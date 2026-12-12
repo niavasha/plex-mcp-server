@@ -83,8 +83,8 @@ function userRatingOf(item: Record<string, unknown>): number | null {
   return Number.isFinite(rating) ? rating : null;
 }
 
-/** Item kinds get_rated_items lists by default: whole movies and whole shows. */
-const RATED_ITEM_DEFAULT_TYPES = ["movie", "show"] as const;
+/** Item kinds get_rated_items lists by default. Seasons are included: Plex apps rate the season, not the show, when a show has a single season. */
+const RATED_ITEM_DEFAULT_TYPES = ["movie", "show", "season"] as const;
 
 /** Helper: "/library/metadata/32820" -> "32820"; undefined for any other shape. */
 function ratingKeyFromKey(key: unknown): string | undefined {

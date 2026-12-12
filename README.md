@@ -295,7 +295,7 @@ Once configured, you can ask your AI assistant:
 | `get_recently_added` | Recently added content; pass `type` and `libraryKey` to list e.g. new episodes (TV is otherwise grouped by season) |
 | `get_on_deck` | Continue watching list |
 | `get_media_details` | Detailed media info, including your own `userRating` (null when unrated) next to the critic `rating` and `audienceRating` |
-| `get_rated_items` | Movies and shows you rated yourself, highest `userRating` first |
+| `get_rated_items` | Movies, shows and seasons you rated yourself, highest `userRating` first |
 | `get_editable_fields` | Show editable fields, available tags and locked fields for an item |
 | `get_playlists` | List all Plex playlists |
 | `get_playlist_items` | List items in a playlist |
