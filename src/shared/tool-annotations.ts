@@ -45,6 +45,7 @@ const READ_ONLY_TOOLS = new Set<string>([
   "get_recently_added",
   "get_on_deck",
   "get_media_details",
+  "get_rated_items",
   "get_editable_fields",
   "get_playlist_items",
   "get_playlists",

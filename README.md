@@ -27,7 +27,7 @@ This MCP server transforms your Plex Media Server into an AI-queryable database.
 
 ## Features
 
-**54 tools** out of the box (66 with write operations enabled):
+**55 tools** out of the box (67 with write operations enabled):
 
 - **Plex Library Management** — Browse libraries, search media, get detailed metadata, list playlists and watchlist
 - **Tautulli-Style Analytics** — Viewing statistics, user activity, popular content, watch history
@@ -282,9 +282,9 @@ Once configured, you can ask your AI assistant:
 
 ## Available Functions
 
-54 tools out of the box (66 with write operations enabled).
+55 tools out of the box (67 with write operations enabled).
 
-### Plex Tools (20 tools)
+### Plex Tools (21 tools)
 
 | Function | Description |
 |----------|-------------|
@@ -294,7 +294,8 @@ Once configured, you can ask your AI assistant:
 | `search_media` | Search media globally or within one library |
 | `get_recently_added` | Recently added content; pass `type` and `libraryKey` to list e.g. new episodes (TV is otherwise grouped by season) |
 | `get_on_deck` | Continue watching list |
-| `get_media_details` | Detailed media info |
+| `get_media_details` | Detailed media info, including your own `userRating` (null when unrated) next to the critic `rating` and `audienceRating` |
+| `get_rated_items` | Movies, shows and seasons you rated yourself, highest `userRating` first |
 | `get_editable_fields` | Show editable fields, available tags and locked fields for an item |
 | `get_playlists` | List all Plex playlists |
 | `get_playlist_items` | List items in a playlist |

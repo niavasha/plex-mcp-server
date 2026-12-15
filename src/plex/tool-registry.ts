@@ -163,6 +163,14 @@ export function createPlexToolRegistry(tools: PlexTools, options: ToolRegistryOp
     tools.getMediaDetails(args.ratingKey as string)
   );
 
+  registry.register("get_rated_items", (args) =>
+    tools.getRatedItems(
+      args.libraryKey as string | undefined,
+      args.type as string | undefined,
+      (args.limit as number) || DEFAULT_LIMITS.ratedItems
+    )
+  );
+
   registry.register("get_editable_fields", (args) =>
     tools.getEditableFields(args.ratingKey as string)
   );
