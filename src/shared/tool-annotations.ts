@@ -34,6 +34,8 @@ const DESTRUCTIVE_TOOLS = new Set<string>([
   "clear_playlist",
   "sonarr_delete_tag",
   "radarr_delete_tag",
+  "sonarr_delete_series",
+  "radarr_delete_movie",
 ]);
 
 /** Tools that only read. Everything absent from this set is treated as a write. */

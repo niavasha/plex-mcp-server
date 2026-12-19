@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { ArrMCPFunctions } from "../arr/mcp-functions.js";
+import { createArrToolRegistry } from "../arr/tool-registry.js";
 import { RADARR_TOOL_SCHEMAS, SONARR_TOOL_SCHEMAS } from "../arr/tool-schemas.js";
 import { ARR_PREVIEW_LIMIT, ARR_DEFAULT_PAGE_SIZE } from "../arr/constants.js";
 import { SUMMARY_PREVIEW_LENGTH } from "../plex/constants.js";
@@ -395,6 +396,84 @@ describe("ArrMCPFunctions", () => {
   });
 
   describe.each([
+    ["sonarr", "ensureSonarr", "getSeriesById", "deleteSeries", "sonarrDeleteSeries"],
+    ["radarr", "ensureRadarr", "getMovieById", "deleteMovie", "radarrDeleteMovie"],
+  ] as const)("%s delete", (_service, ensure, getMethod, deleteMethod, fn) => {
+    function mockClient(overrides: Record<string, unknown> = {}) {
+      const client = {
+        [getMethod]: vi.fn().mockResolvedValue({ id: 4, title: "Title A" }),
+        [deleteMethod]: vi.fn().mockResolvedValue(undefined),
+        ...overrides,
+      };
+      (arr as unknown as Record<string, unknown>)[ensure] = vi.fn().mockReturnValue(client);
+      return client as Record<string, ReturnType<typeof vi.fn>>;
+    }
+    const remove = (args: unknown) =>
+      (arr as unknown as Record<string, (a: unknown) => Promise<Record<string, unknown>>>)[fn](args);
+
+    it("keeps files by default", async () => {
+      const client = mockClient();
+      expect(await remove({ id: 4 })).toEqual({
+        success: true,
+        deletedId: 4,
+        title: "Title A",
+        deleteFilesRequested: false,
+        importListExclusionRequested: false,
+      });
+      expect(client[deleteMethod]).toHaveBeenCalledWith(4, false, false);
+    });
+
+    it("deletes files only when asked", async () => {
+      const client = mockClient();
+      const result = await remove({ id: 4, deleteFiles: true });
+      expect(result.deleteFilesRequested).toBe(true);
+      expect(client[deleteMethod]).toHaveBeenCalledWith(4, true, false);
+    });
+
+    it("adds an import list exclusion only when asked", async () => {
+      const client = mockClient();
+      const result = await remove({ id: 4, addImportListExclusion: true });
+      expect(result.importListExclusionRequested).toBe(true);
+      expect(client[deleteMethod]).toHaveBeenCalledWith(4, false, true);
+    });
+
+    it.each([
+      [{ id: 0 }],
+      [{ id: -1 }],
+      [{ id: 1.5 }],
+      [{ id: "4" }],
+      [{}],
+      [{ id: 4, deleteFiles: "true" }],
+      [{ id: 4, addImportListExclusion: "true" }],
+    ])("rejects invalid args %j without calling the service", async (args) => {
+      const client = mockClient();
+      const result = await remove(args);
+      expect(result.success).toBe(false);
+      expect(client[getMethod]).not.toHaveBeenCalled();
+      expect(client[deleteMethod]).not.toHaveBeenCalled();
+    });
+
+    it("reports an unknown ID without deleting", async () => {
+      const client = mockClient({ [getMethod]: vi.fn().mockResolvedValue(null) });
+      const result = await remove({ id: 4 });
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/No (series|movie) with ID 4/);
+      expect(client[deleteMethod]).not.toHaveBeenCalled();
+    });
+
+    it("does not delete when the lookup fails", async () => {
+      const client = mockClient({ [getMethod]: vi.fn().mockRejectedValue(new Error("not found")) });
+      expect(await remove({ id: 4 })).toEqual({ success: false, error: "not found" });
+      expect(client[deleteMethod]).not.toHaveBeenCalled();
+    });
+
+    it("reports a failed delete", async () => {
+      mockClient({ [deleteMethod]: vi.fn().mockRejectedValue(new Error("boom")) });
+      expect(await remove({ id: 4 })).toEqual({ success: false, error: "boom" });
+    });
+  });
+
+  describe.each([
     ["sonarr", "ensureSonarr", "addSeries", "sonarrAddSeries", { tvdbId: 1, title: "Show" }],
     ["radarr", "ensureRadarr", "addMovie", "radarrAddMovie", { tmdbId: 1, title: "Movie" }],
   ] as const)("%s add with tags", (_service, ensure, addMethod, fn, base) => {
@@ -612,5 +691,28 @@ describe("ArrMCPFunctions", () => {
       const fresh = new ArrMCPFunctions();
       await expect(fresh.radarrGetMovies({})).rejects.toThrow("RADARR_API_KEY");
     });
+  });
+});
+
+describe.each([
+  ["sonarr_delete_series", "sonarrDeleteSeries"],
+  ["radarr_delete_movie", "radarrDeleteMovie"],
+] as const)("registry forwards %s arguments", (tool, method) => {
+  it("passes id, deleteFiles and addImportListExclusion through", async () => {
+    const fn = vi.fn().mockResolvedValue({ success: true });
+    const registry = createArrToolRegistry({ [method]: fn } as unknown as ArrMCPFunctions);
+    await registry.handle(tool, { id: 4, deleteFiles: true, addImportListExclusion: true });
+    expect(fn).toHaveBeenCalledWith({ id: 4, deleteFiles: true, addImportListExclusion: true });
+  });
+});
+
+describe.each([
+  ["sonarr_delete_series", SONARR_TOOL_SCHEMAS],
+  ["radarr_delete_movie", RADARR_TOOL_SCHEMAS],
+] as const)("%s description", (name, schemas) => {
+  it("names the result fields, which only echo the requested options", () => {
+    const description = schemas.find((s) => s.name === name)?.description ?? "";
+    expect(description).toContain("deleteFilesRequested");
+    expect(description).toContain("importListExclusionRequested");
   });
 });
