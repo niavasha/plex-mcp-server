@@ -50,6 +50,61 @@ function requireTagId(id: unknown): number {
   return id;
 }
 
+function requireItemId(id: unknown, listTool: string): number {
+  if (typeof id !== "number" || !Number.isInteger(id) || id <= 0) {
+    throw new Error(`id is required and must be a positive integer (see the ${listTool} tool)`);
+  }
+  return id;
+}
+
+/** Destructive options stay off unless the caller says so explicitly. */
+function optionalFlag(name: string, value: unknown): boolean {
+  if (value === undefined) return false;
+  if (typeof value !== "boolean") {
+    throw new Error(`${name} must be a boolean`);
+  }
+  return value;
+}
+
+interface DeleteArgs {
+  id: number;
+  deleteFiles?: boolean;
+  addImportListExclusion?: boolean;
+}
+
+/** Shared by the Sonarr and Radarr delete tools; only the names and the client calls differ. */
+async function deleteItem(
+  kind: "series" | "movie",
+  listTool: string,
+  args: DeleteArgs,
+  find: (id: number) => Promise<{ title: string } | null>,
+  remove: (id: number, deleteFiles: boolean, addImportListExclusion: boolean) => Promise<void>
+): Promise<Record<string, unknown>> {
+  try {
+    const id = requireItemId(args.id, listTool);
+    const deleteFiles = optionalFlag("deleteFiles", args.deleteFiles);
+    const addImportListExclusion = optionalFlag("addImportListExclusion", args.addImportListExclusion);
+    // Look up first so a wrong ID fails before anything is deleted and the result names the item.
+    const item = await find(id);
+    if (!item) {
+      throw new Error(`No ${kind} with ID ${id} (see the ${listTool} tool)`);
+    }
+    await remove(id, deleteFiles, addImportListExclusion);
+    return {
+      success: true,
+      deletedId: id,
+      title: item.title,
+      deleteFilesRequested: deleteFiles,
+      importListExclusionRequested: addImportListExclusion,
+    };
+  } catch (error) {
+    return {
+      success: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
 /** A tag could not be created; carries the cleanup outcome for the tags created before it. */
 class TagCreationError extends Error {
   constructor(
@@ -213,6 +268,17 @@ export class ArrMCPFunctions {
 
   async sonarrDeleteTag(args: { id: number }): Promise<Record<string, unknown>> {
     return deleteTag(this.ensureSonarr(), args.id);
+  }
+
+  async sonarrDeleteSeries(args: DeleteArgs): Promise<Record<string, unknown>> {
+    const client = this.ensureSonarr();
+    return deleteItem(
+      "series",
+      "sonarr_get_series",
+      args,
+      (id) => client.getSeriesById(id),
+      (id, deleteFiles, exclusion) => client.deleteSeries(id, deleteFiles, exclusion)
+    );
   }
 
   async sonarrGetSeries(args: {
@@ -558,6 +624,17 @@ export class ArrMCPFunctions {
 
   async radarrDeleteTag(args: { id: number }): Promise<Record<string, unknown>> {
     return deleteTag(this.ensureRadarr(), args.id);
+  }
+
+  async radarrDeleteMovie(args: DeleteArgs): Promise<Record<string, unknown>> {
+    const client = this.ensureRadarr();
+    return deleteItem(
+      "movie",
+      "radarr_get_movies",
+      args,
+      (id) => client.getMovieById(id),
+      (id, deleteFiles, exclusion) => client.deleteMovie(id, deleteFiles, exclusion)
+    );
   }
 
   async radarrGetMovies(args: {

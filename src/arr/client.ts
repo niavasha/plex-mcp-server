@@ -50,6 +50,8 @@ function ensureArray<T>(data: unknown): T[] {
   throw new Error(`Expected array from API but got ${typeof data}`);
 }
 
+const isOkOrNotFound = (status: number): boolean => (status >= 200 && status < 300) || status === 404;
+
 class ArrClient {
   protected http: AxiosInstance;
 
@@ -155,9 +157,10 @@ export class SonarrClient extends ArrClient {
     return ensureArray(data);
   }
 
-  async getSeriesById(id: number): Promise<SonarrSeries> {
-    const { data } = await this.http.get<SonarrSeries>(`/series/${id}`);
-    return data;
+  /** Resolves to null for an unknown ID; the 404 would otherwise surface as "Endpoint not found". */
+  async getSeriesById(id: number): Promise<SonarrSeries | null> {
+    const { data, status } = await this.http.get<SonarrSeries>(`/series/${id}`, { validateStatus: isOkOrNotFound });
+    return status === 404 ? null : data;
   }
 
   async searchSeries(query: string): Promise<SonarrSearchResult[]> {
@@ -170,6 +173,10 @@ export class SonarrClient extends ArrClient {
   async addSeries(request: SonarrAddSeriesRequest): Promise<SonarrSeries> {
     const { data } = await this.http.post<SonarrSeries>("/series", request);
     return data;
+  }
+
+  async deleteSeries(id: number, deleteFiles: boolean, addImportListExclusion: boolean): Promise<void> {
+    await this.http.delete(`/series/${id}`, { params: { deleteFiles, addImportListExclusion } });
   }
 
   async getMissing(page = 1, pageSize = ARR_DEFAULT_PAGE_SIZE): Promise<SonarrMissingResponse> {
@@ -216,9 +223,10 @@ export class RadarrClient extends ArrClient {
     return ensureArray(data);
   }
 
-  async getMovieById(id: number): Promise<RadarrMovie> {
-    const { data } = await this.http.get<RadarrMovie>(`/movie/${id}`);
-    return data;
+  /** Resolves to null for an unknown ID; the 404 would otherwise surface as "Endpoint not found". */
+  async getMovieById(id: number): Promise<RadarrMovie | null> {
+    const { data, status } = await this.http.get<RadarrMovie>(`/movie/${id}`, { validateStatus: isOkOrNotFound });
+    return status === 404 ? null : data;
   }
 
   async searchMovies(query: string): Promise<RadarrSearchResult[]> {
@@ -231,6 +239,11 @@ export class RadarrClient extends ArrClient {
   async addMovie(request: RadarrAddMovieRequest): Promise<RadarrMovie> {
     const { data } = await this.http.post<RadarrMovie>("/movie", request);
     return data;
+  }
+
+  async deleteMovie(id: number, deleteFiles: boolean, addImportListExclusion: boolean): Promise<void> {
+    // Radarr's API names this query parameter addImportExclusion.
+    await this.http.delete(`/movie/${id}`, { params: { deleteFiles, addImportExclusion: addImportListExclusion } });
   }
 
   async getMissing(page = 1, pageSize = ARR_DEFAULT_PAGE_SIZE): Promise<RadarrMissingResponse> {

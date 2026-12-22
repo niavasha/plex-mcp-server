@@ -27,7 +27,7 @@ This MCP server transforms your Plex Media Server into an AI-queryable database.
 
 ## Features
 
-**54 tools** out of the box (66 with write operations enabled):
+**56 tools** out of the box (68 with write operations enabled):
 
 - **Plex Library Management** — Browse libraries, search media, get detailed metadata, list playlists and watchlist
 - **Tautulli-Style Analytics** — Viewing statistics, user activity, popular content, watch history
@@ -282,7 +282,7 @@ Once configured, you can ask your AI assistant:
 
 ## Available Functions
 
-54 tools out of the box (66 with write operations enabled).
+56 tools out of the box (68 with write operations enabled).
 
 ### Plex Tools (20 tools)
 
@@ -332,7 +332,7 @@ Set `PLEX_ENABLE_MUTATIVE_OPS=true` to enable these tools. They allow your AI as
 | `mark_watched` | Mark a media item as watched |
 | `mark_unwatched` | Mark a media item as unwatched |
 
-### Sonarr Tools (12 tools)
+### Sonarr Tools (13 tools)
 
 | Function | Description |
 |----------|-------------|
@@ -348,8 +348,9 @@ Set `PLEX_ENABLE_MUTATIVE_OPS=true` to enable these tools. They allow your AI as
 | `sonarr_create_tag` | Create a tag |
 | `sonarr_update_tag` | Rename a tag |
 | `sonarr_delete_tag` | Delete a tag |
+| `sonarr_delete_series` | Delete a series by ID; files on disk are kept unless `deleteFiles` is true; `addImportListExclusion` blocks list re-adds |
 
-### Radarr Tools (12 tools)
+### Radarr Tools (13 tools)
 
 | Function | Description |
 |----------|-------------|
@@ -365,6 +366,7 @@ Set `PLEX_ENABLE_MUTATIVE_OPS=true` to enable these tools. They allow your AI as
 | `radarr_create_tag` | Create a tag |
 | `radarr_update_tag` | Rename a tag |
 | `radarr_delete_tag` | Delete a tag |
+| `radarr_delete_movie` | Delete a movie by ID; files on disk are kept unless `deleteFiles` is true; `addImportListExclusion` blocks list re-adds |
 
 ### Cross-Service Tools (1 tool)
 
@@ -423,7 +425,7 @@ plex-mcp-server/
 │   │   └── types.ts           #   TypeScript type definitions
 │   ├── arr/                   # Sonarr/Radarr module
 │   │   ├── client.ts          #   Base ArrClient + Sonarr/Radarr subclasses
-│   │   ├── mcp-functions.ts   #   Tool implementations (25 tools)
+│   │   ├── mcp-functions.ts   #   Tool implementations (27 tools)
 │   │   ├── tool-registry.ts   #   Map-based tool dispatch
 │   │   ├── tool-schemas.ts    #   MCP tool schema definitions
 │   │   ├── constants.ts       #   Configuration defaults

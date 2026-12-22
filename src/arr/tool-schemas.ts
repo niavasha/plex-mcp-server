@@ -3,7 +3,7 @@
  * Mirrors the pattern from plex/tool-schemas.ts and trakt/tool-schemas.ts.
  */
 
-// ──── Sonarr schemas (12) ────
+// ──── Sonarr schemas (13) ────
 
 export const SONARR_TOOL_SCHEMAS = [
   {
@@ -153,9 +153,22 @@ export const SONARR_TOOL_SCHEMAS = [
       required: ["id"],
     },
   },
+  {
+    name: "sonarr_delete_series",
+    description: "Delete a series from Sonarr by ID. Irreversible. Episode files stay on disk unless deleteFiles is true. Sonarr removes files and records the exclusion after it responds and does not report the outcome, so the result only echoes what was requested (deleteFilesRequested, importListExclusionRequested)",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        id: { type: "number", description: "Sonarr series ID (from sonarr_get_series)" },
+        deleteFiles: { type: "boolean", description: "Also delete the series' files from disk; done after the response and not confirmed (default: false)", default: false },
+        addImportListExclusion: { type: "boolean", description: "Add to the import list exclusions so lists cannot re-add it; recorded after the response and not confirmed (default: false)", default: false },
+      },
+      required: ["id"],
+    },
+  },
 ];
 
-// ──── Radarr schemas (12) ────
+// ──── Radarr schemas (13) ────
 
 export const RADARR_TOOL_SCHEMAS = [
   {
@@ -300,6 +313,19 @@ export const RADARR_TOOL_SCHEMAS = [
       required: ["id"],
     },
   },
+  {
+    name: "radarr_delete_movie",
+    description: "Delete a movie from Radarr by ID. Irreversible. The movie file stays on disk unless deleteFiles is true. Radarr removes files and records the exclusion after it responds and does not report the outcome, so the result only echoes what was requested (deleteFilesRequested, importListExclusionRequested)",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        id: { type: "number", description: "Radarr movie ID (from radarr_get_movies)" },
+        deleteFiles: { type: "boolean", description: "Also delete the movie's files from disk; done after the response and not confirmed (default: false)", default: false },
+        addImportListExclusion: { type: "boolean", description: "Add to the import list exclusions so lists cannot re-add it; recorded after the response and not confirmed (default: false)", default: false },
+      },
+      required: ["id"],
+    },
+  },
 ];
 
 // ──── Cross-service schemas (1) ────
@@ -312,7 +338,7 @@ export const ARR_CROSS_TOOL_SCHEMAS = [
   },
 ];
 
-/** All 25 Arr tool schemas */
+/** All 27 Arr tool schemas */
 export const ARR_TOOL_SCHEMAS = [
   ...SONARR_TOOL_SCHEMAS,
   ...RADARR_TOOL_SCHEMAS,
