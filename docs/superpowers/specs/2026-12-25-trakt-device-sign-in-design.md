@@ -108,8 +108,30 @@ This change switches sign-in to Trakt's device-code flow. That flow needs only t
 - Exact message wording.
 - How the background check is cancelled.
 
+## Changes made after review
+
+Two plan critiques (security and concurrency) and a re-check changed the design in these ways before it was built.
+
+**One owner for the tokens in each process.** Two Trakt calls already run at the same time (the sync and stats tools use `Promise.all`), and in HTTP mode each client session builds its own Trakt client. Before this change, both could refresh at once with the same single-use refresh token, and one would fail. Now a single token holder per token file serves the whole process. Only one refresh runs at a time, and callers that arrive during it share its result.
+
+**A counter orders the token pairs.** Each saved pair carries `TRAKT_TOKEN_GENERATION=<n>`, one more than the pair it replaced. The first saved pair is generation 1, a file without the counter counts as 0, and tokens from the environment count as -1, so a file always beats them. A pair older than the one in memory is never adopted. For example, if the file couldn't be written after a refresh, the stale pair still on disk can't replace the good one in memory.
+
+**Each request remembers which generation it was sent with.** If its 401 arrives after another request has already refreshed, it retries with the newer token instead of spending another refresh. A request is refreshed at most once, so a 401 that persists ends with an error instead of a loop. On `invalid_grant`, the holder re-reads the file once, in case another process has just saved a newer pair. It never writes the file on that path.
+
+**Sign-in over HTTP is opt-in.** HTTP mode has no client authentication, so anyone who could reach it could sign the server into their own Trakt account, and the token file would keep that for every session. `trakt_authenticate` and `trakt_complete_auth` are therefore refused over HTTP unless `TRAKT_ALLOW_HTTP_SIGN_IN=true`. The sign-in code is shown only to the session that started it, and the token file's path is returned only over stdio.
+
+**Errors can't carry tokens.** Axios errors hold the request configuration, including the Bearer header and the refresh-token body. Every failure from both HTTP clients is rethrown as a plain error with no configuration, request or response attached. A test inspects these errors for a sentinel token. Its control is a raw axios error, which does contain the sentinel, so the test can be seen to fail. `getConfig()` is an explicit list of three fields.
+
+**The token file is checked before it is read.** A symlink at the path is refused (opened with `O_NOFOLLOW`). An incomplete or unreadable file is ignored and the environment tokens are used. A file that other users can read is used, with a warning. Each warning appears once, on stderr only. Warnings returned to callers never contain a path or a token.
+
+**The device sign-in loop never rejects.** Network errors and server errors back off and keep trying until the code expires. A 200 reply that can't be read ends the sign-in as failed. A cancel aborts the request in flight and wakes a sleeping loop at once. A sign-in is saved against the generation that is current when Trakt approves it, so a refresh during the sign-in can't make the new pair look stale.
+
+**Docker** saves tokens to `/data/trakt.env`. The image creates `/data` for UID 1000, and the docs say to mount a host folder there. A single-file mount won't work, because the file is replaced by a rename.
+
+**The lock decision is still open.** A probe that reuses a spent refresh token on a throwaway second Trakt session will show whether Trakt then cancels the whole session. If it does, refresh needs a lock file across processes; if not, the single re-read on `invalid_grant` is enough. At the time of writing the probe hasn't been run, because only the repo owner can run it.
+
 ## Known risks and unknowns
 
-- **Two server processes refreshing at the same moment** can still race: the re-read narrows the window, but there's no file lock. If it happens, the loser gets `invalid_grant` and must sign in again.
+- **Two server processes refreshing at the same moment** can still race: the re-read narrows the window, but there's no file lock (see the probe above). If it happens, the loser gets `invalid_grant` and must sign in again.
 - **Pending sign-ins don't survive a restart.** If the server restarts mid-sign-in, the background check is lost and the user starts again.
 - **Older MCP apps** may still call `trakt_complete_auth` with a `code`. It's ignored, and the reply explains the new flow.
