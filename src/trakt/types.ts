@@ -33,6 +33,15 @@ export interface StoredTokens {
   generation: number;
 }
 
+/** Reply to POST https://auth.trakt.tv/oauth/device/code (Trakt device sign-in). */
+export interface TraktDeviceCode {
+  device_code: string;
+  user_code: string;
+  verification_url: string;
+  expires_in: number;
+  interval: number;
+}
+
 /** Where renewed tokens survive a restart (the env-style token file, or a test double). */
 export interface TokenPersistence {
   readonly path: string;
