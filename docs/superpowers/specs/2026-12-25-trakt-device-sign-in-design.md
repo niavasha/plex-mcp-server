@@ -140,10 +140,16 @@ Two plan critiques (security and concurrency) and a re-check changed the design 
 - A rate-limited refresh says to try again rather than to sign in again.
 - "Approved" no longer claims the tokens were saved when they weren't.
 
-**The lock decision is still open.** A probe that reuses a spent refresh token on a throwaway second Trakt session will show whether Trakt then cancels the whole session. If it does, refresh needs a lock file across processes; if not, the single re-read on `invalid_grant` is enough. At the time of writing the probe hasn't been run, because only the repo owner can run it.
+**No lock file is needed.** The question was whether Trakt cancels the whole session when a spent refresh token is reused. A probe answered it on 2026-12-25, run on a throwaway second Trakt session:
+1. A first refresh succeeded.
+2. Refreshing again with the now-spent token returned 400 `invalid_grant`.
+3. The access token from step 1 still worked (200).
+4. The refresh token from step 1 still refreshed (200).
+
+So reuse is rejected, but nothing else is revoked. When two processes race, the loser's refresh fails with `invalid_grant`, and the single re-read of the token file picks up the winner's pair.
 
 ## Known risks and unknowns
 
-- **Two server processes refreshing at the same moment** can still race: the re-read narrows the window, but there's no file lock (see the probe above). If it happens, the loser gets `invalid_grant` and must sign in again.
+- **Two server processes refreshing at the same moment** still race, since there's no file lock. The probe above shows that the race costs no session. If the loser re-reads the file before the winner has saved, it reports "expired" once, and its next call picks up the saved pair.
 - **Pending sign-ins don't survive a restart.** If the server restarts mid-sign-in, the background check is lost and the user starts again.
 - **Older MCP apps** may still call `trakt_complete_auth` with a `code`. It's ignored, and the reply explains the new flow.
