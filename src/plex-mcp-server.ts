@@ -59,11 +59,11 @@ class UnifiedMCPServer {
     if (exportStore) registerExportResources(server, exportStore);
 
     const plexTools = new PlexTools(plexClient, { exportStore });
-    const traktFunctions = new TraktMCPFunctions(plexClient);
+    const traktFunctions = new TraktMCPFunctions(plexClient, { transport });
     const plexRegistry = createPlexToolRegistry(plexTools, {
       traktFunctions,
     });
-    const traktRegistry = createTraktToolRegistry(traktFunctions);
+    const traktRegistry = createTraktToolRegistry(traktFunctions, { transport });
     const arrFunctions = new ArrMCPFunctions();
     const arrRegistry = createArrToolRegistry(arrFunctions);
 

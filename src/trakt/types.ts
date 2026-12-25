@@ -16,10 +16,6 @@ export interface TraktConfig {
   refreshToken?: string;
   /** The process-wide holder that owns the current pair (see token-store.ts). */
   tokens?: TokenHolder;
-  /** @deprecated Not sent by the client; removed with the out-of-band flow. */
-  clientSecret?: string;
-  /** @deprecated Used only by the out-of-band flow, which is being removed. */
-  redirectUri?: string;
 }
 
 export interface TraktTokens {

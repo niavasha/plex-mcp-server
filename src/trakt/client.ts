@@ -6,7 +6,6 @@
 import axios, { AxiosInstance, AxiosError, InternalAxiosRequestConfig } from 'axios';
 import {
   TraktConfig,
-  TraktTokens,
   TraktUser,
   TraktMovie,
   TraktShow,
@@ -23,7 +22,6 @@ import {
   StoredTokens,
 } from './types.js';
 import {
-  TRAKT_OAUTH_URL,
   TRAKT_AUTH_URL,
   TRAKT_API_TIMEOUT,
   TRAKT_INITIAL_RATE_LIMIT_DELAY,
@@ -196,47 +194,6 @@ export class TraktClient implements DeviceAuthApi {
   /** The current token pair, taking a newer one from the token file if there is one. */
   ensureTokens(): StoredTokens | null {
     return this.tokens.ensureLoaded();
-  }
-
-  /**
-   * Generate OAuth authorization URL
-   * @deprecated Out-of-band sign-in is being removed; use device sign-in.
-   */
-  generateAuthUrl(state?: string): string {
-    const params = new URLSearchParams({
-      response_type: 'code',
-      client_id: this.config.clientId,
-      redirect_uri: this.config.redirectUri ?? '',
-      state: state || 'default'
-    });
-
-    return `${TRAKT_OAUTH_URL}?${params.toString()}`;
-  }
-
-  /**
-   * Exchange authorization code for access token
-   * @deprecated Out-of-band sign-in is being removed; use device sign-in.
-   */
-  async exchangeCodeForToken(code: string): Promise<TraktTokens> {
-    try {
-      const response = await this.authHttp.post<TraktTokens>('/oauth/token', {
-        code,
-        client_id: this.config.clientId,
-        redirect_uri: this.config.redirectUri,
-        grant_type: 'authorization_code'
-      });
-
-      const tokens = response.data;
-      tokens.created_at = Math.floor(Date.now() / 1000);
-      this.tokens.accept(
-        { accessToken: tokens.access_token, refreshToken: tokens.refresh_token },
-        this.tokens.generation
-      );
-      return tokens;
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      throw new Error(`Token exchange failed: ${msg}`);
-    }
   }
 
   /**
