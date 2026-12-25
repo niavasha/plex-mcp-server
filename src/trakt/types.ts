@@ -22,6 +22,24 @@ export interface TraktTokens {
   created_at: number;
 }
 
+/**
+ * A Trakt token pair as the server keeps it. `generation` orders pairs: each
+ * saved pair is one higher than the pair it replaced, so a stale pair (on disk
+ * or in another session) can never overwrite a newer one.
+ */
+export interface StoredTokens {
+  accessToken: string;
+  refreshToken: string;
+  generation: number;
+}
+
+/** Where renewed tokens survive a restart (the env-style token file, or a test double). */
+export interface TokenPersistence {
+  readonly path: string;
+  read(): StoredTokens | null;
+  write(tokens: StoredTokens): void;
+}
+
 export interface TraktAuthStatus {
   authenticated: boolean;
   user?: TraktUser;
