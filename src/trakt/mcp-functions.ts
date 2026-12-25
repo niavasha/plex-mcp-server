@@ -56,6 +56,20 @@ export class TraktMCPFunctions {
   }
 
   /**
+   * Whether Trakt is configured and holds a token pair (from the token file or the
+   * environment). get_recommendations uses Trakt only when this is true.
+   */
+  hasTraktSignIn(): boolean {
+    try {
+      this.initializeTraktClient();
+      const tokens = this.traktClient.ensureTokens();
+      return !!(tokens?.accessToken || tokens?.refreshToken);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Initialize Trakt client with configuration
    */
   private initializeTraktClient(): void {
@@ -95,6 +109,19 @@ export class TraktMCPFunctions {
    */
   async traktAuthenticate(): Promise<Record<string, unknown>> {
     this.initializeTraktClient();
+
+    // One session must not be able to cancel another's sign-in and slip its own
+    // Trakt account in (possible over HTTP, where sessions are separate clients).
+    const current = getActiveSignIn();
+    const currentStatus = current?.state().status;
+    if (current && current.owner !== this && (currentStatus === 'starting' || currentStatus === 'pending')) {
+      return {
+        success: false,
+        error:
+          'A Trakt sign-in started in another session is still waiting for approval. ' +
+          'Try again once it has been approved or has expired.'
+      };
+    }
 
     try {
       const holder = this.tokenHolder;
@@ -156,6 +183,13 @@ export class TraktMCPFunctions {
       return reply;
     }
 
+    // Another session's result is reported as such, never as this session's sign-in.
+    if (signIn.owner !== this) {
+      return state.status === 'approved'
+        ? { status: 'approved', success: true, ownSignIn: false, message: 'A Trakt sign-in started in another session was approved.' }
+        : { status: state.status, success: false, ownSignIn: false, error: `A Trakt sign-in started in another session ended (${state.status}).` };
+    }
+
     if (state.status === 'approved') {
       this.initializeTraktClient();
       let username: string | undefined;
@@ -168,10 +202,13 @@ export class TraktMCPFunctions {
         status: 'approved',
         success: true,
         user: { username },
-        message: 'Signed in to Trakt. The tokens are saved and renewed automatically.'
+        message: state.warning
+          ? 'Signed in to Trakt, but the tokens could not be saved: you will need to sign in again after the server restarts.'
+          : 'Signed in to Trakt. The tokens are saved and renewed automatically.'
       };
-      // A remote HTTP client has no use for, and should not learn, a server path.
-      if (this.transport === 'stdio') reply.tokenFile = TraktTokenStore.defaultPath();
+      // A remote HTTP client has no use for, and should not learn, a server path; and
+      // naming a file that was never written would mislead.
+      if (this.transport === 'stdio' && !state.warning) reply.tokenFile = TraktTokenStore.defaultPath();
       if (state.warning) reply.warning = state.warning;
       return reply;
     }

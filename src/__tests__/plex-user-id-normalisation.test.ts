@@ -40,6 +40,7 @@ describe("userId as a tool call sends it", () => {
   let ownerClient: PlexClient;
   let userClient: PlexClient;
   let traktFunctions: {
+    hasTraktSignIn: Mock<() => boolean>;
     traktGetUserStats: Mock<() => Promise<Record<string, unknown>>>;
     getWatchedMovieTitles: Mock<() => Promise<Array<{ title: string; year: number; plays: number }> | null>>;
   };
@@ -66,6 +67,7 @@ describe("userId as a tool call sends it", () => {
       withToken: vi.fn(() => userClient),
     } as unknown as PlexClient;
     traktFunctions = {
+      hasTraktSignIn: vi.fn(() => true),
       traktGetUserStats: vi.fn(async (): Promise<Record<string, unknown>> => ({})),
       getWatchedMovieTitles: vi.fn(async () => null),
     };

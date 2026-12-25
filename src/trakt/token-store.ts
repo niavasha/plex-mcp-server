@@ -19,6 +19,12 @@ import type { StoredTokens, TokenPersistence } from "./types.js";
 import { TraktRequestError } from "./errors.js";
 
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]+$/;
+/** Far above any real count of refreshes; a larger value is a crafted file that would block every later save. */
+const MAX_GENERATION = 1e12;
+
+function isValidGeneration(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 0 && value <= MAX_GENERATION;
+}
 
 /** Trakt tokens are URL-safe strings; anything else could break the env file. */
 export function isValidToken(value: unknown): value is string {
@@ -51,7 +57,11 @@ export class TraktTokenStore implements TokenPersistence {
     let fd: number;
     try {
       // O_NOFOLLOW: a symlink planted at the path is refused, not followed.
-      fd = fs.openSync(this.path, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+      // O_NONBLOCK: a named pipe at the path must not block the event loop on open.
+      fd = fs.openSync(
+        this.path,
+        fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0)
+      );
     } catch (error) {
       const code = errorCode(error);
       if (code === "ENOENT") return null;
@@ -66,10 +76,16 @@ export class TraktTokenStore implements TokenPersistence {
         return null;
       }
       if (process.platform !== "win32") {
-        if (stat.mode & 0o077) this.warnOnce("mode", "can be read by other users; run chmod 600 on it.");
+        // A file another user could have written is not trusted: they could plant their own tokens.
         if (typeof process.getuid === "function" && stat.uid !== process.getuid()) {
-          this.warnOnce("owner", "is owned by another user.");
+          this.warnOnce("owner", "is owned by another user; it was ignored.");
+          return null;
         }
+        if (stat.mode & 0o022) {
+          this.warnOnce("writable", "can be changed by other users; it was ignored. Run chmod 600 on it.");
+          return null;
+        }
+        if (stat.mode & 0o044) this.warnOnce("mode", "can be read by other users; run chmod 600 on it.");
       }
       const values = parse(fs.readFileSync(fd, "utf8"));
       const rawGeneration = values.TRAKT_TOKEN_GENERATION;
@@ -77,8 +93,7 @@ export class TraktTokenStore implements TokenPersistence {
       if (
         !isValidToken(values.TRAKT_ACCESS_TOKEN) ||
         !isValidToken(values.TRAKT_REFRESH_TOKEN) ||
-        !Number.isSafeInteger(generation) ||
-        generation < 0
+        !isValidGeneration(generation)
       ) {
         this.warnOnce("incomplete", "is incomplete or unreadable; it was ignored.");
         return null;
@@ -100,8 +115,7 @@ export class TraktTokenStore implements TokenPersistence {
     if (
       !isValidToken(tokens.accessToken) ||
       !isValidToken(tokens.refreshToken) ||
-      !Number.isSafeInteger(tokens.generation) ||
-      tokens.generation < 0
+      !isValidGeneration(tokens.generation)
     ) {
       throw new Error("Refusing to save an invalid Trakt token pair");
     }
@@ -141,10 +155,12 @@ export class TokenHolder {
     seed: { accessToken?: string; refreshToken?: string }
   ) {
     // Environment tokens sit below every saved pair (generation -1), so the file
-    // wins even when it predates the generation counter (generation 0).
-    this.tokens = seed.accessToken
-      ? { accessToken: seed.accessToken, refreshToken: seed.refreshToken ?? "", generation: -1 }
-      : null;
+    // wins even when it predates the generation counter (generation 0). A refresh
+    // token on its own is enough: the first 401 refreshes it into a full pair.
+    this.tokens =
+      seed.accessToken || seed.refreshToken
+        ? { accessToken: seed.accessToken ?? "", refreshToken: seed.refreshToken ?? "", generation: -1 }
+        : null;
   }
 
   get generation(): number {
@@ -205,6 +221,12 @@ export class TokenHolder {
     try {
       reply = await post(refreshToken); // never retried: a refresh token works once
     } catch (error) {
+      // A newer pair already reached memory while this refresh was in flight (a
+      // parallel request loaded another process's save): this failure no longer matters.
+      if (this.generation > start) return;
+      if (error instanceof TraktRequestError && error.status === 429) {
+        throw new Error("Trakt is busy (rate limited). Try the Trakt request again in a minute.");
+      }
       if (error instanceof TraktRequestError && error.oauthError === "invalid_grant") {
         // Another process may have spent this token a moment ago and saved its pair.
         if (this.adoptNewerFromStore(start)) return;

@@ -15,6 +15,8 @@ import { createTraktToolRegistry } from "../trakt/tool-registry.js";
 import { TRAKT_TOOL_SCHEMAS } from "../trakt/tool-schemas.js";
 import { TraktTokenStore, __resetTokenHoldersForTests } from "../trakt/token-store.js";
 import { getActiveSignIn, __resetDeviceSignInForTests } from "../trakt/device-auth.js";
+import { createPlexToolRegistry } from "../plex/tool-registry.js";
+import type { PlexTools } from "../plex/tools.js";
 
 const CODE = {
   device_code: "DEVICE123",
@@ -215,6 +217,87 @@ describe("trakt_authenticate and trakt_complete_auth", () => {
     expect(status.status).toBe("approved");
     expect(status).not.toHaveProperty("tokenFile");
     expect(JSON.stringify(status)).not.toContain(dir);
+  });
+
+  it("does not let another session cancel a sign-in that is waiting for approval", async () => {
+    const a = functions(pendingPoll);
+    const b = functions(pendingPoll);
+    await a.traktAuthenticate();
+    const fromB = await b.traktAuthenticate();
+    expect(fromB.success).toBe(false);
+    expect(String(fromB.error)).toMatch(/another session/);
+    expect(getActiveSignIn()?.owner).toBe(a);
+    expect((await a.traktCompleteAuth()).status).toBe("pending");
+  });
+
+  it("lets the session that started a sign-in start it again", async () => {
+    const a = functions(pendingPoll);
+    await a.traktAuthenticate();
+    const first = getActiveSignIn();
+    expect((await a.traktAuthenticate()).success).toBe(true);
+    expect(getActiveSignIn()).not.toBe(first);
+    expect(getActiveSignIn()?.owner).toBe(a);
+  });
+
+  it("does not present another session's approval as this session's", async () => {
+    const a = functions(approvedPoll);
+    const b = functions(pendingPoll);
+    await a.traktAuthenticate();
+    await getActiveSignIn()!.done;
+    const fromB = await b.traktCompleteAuth();
+    expect(fromB).toMatchObject({ status: "approved", ownSignIn: false });
+    expect(fromB).not.toHaveProperty("user");
+    expect(fromB).not.toHaveProperty("tokenFile");
+  });
+
+  it("does not claim the tokens were saved when the save failed", async () => {
+    const blocker = path.join(dir, "not-a-folder");
+    fs.writeFileSync(blocker, "");
+    process.env.TRAKT_TOKEN_FILE = path.join(blocker, "trakt.env");
+    const t = functions(approvedPoll);
+    await t.traktAuthenticate();
+    await getActiveSignIn()!.done;
+    const status = await t.traktCompleteAuth();
+    expect(status.status).toBe("approved");
+    expect(String(status.message)).not.toMatch(/saved and renewed/);
+    expect(status).not.toHaveProperty("tokenFile");
+  });
+});
+
+describe("hasTraktSignIn (used by get_recommendations)", () => {
+  it("is true with only a token file, no environment tokens", () => {
+    delete process.env.TRAKT_ACCESS_TOKEN;
+    delete process.env.TRAKT_REFRESH_TOKEN;
+    new TraktTokenStore(tokenFile).write({ accessToken: "A1", refreshToken: "R1", generation: 1 });
+    expect(new TraktMCPFunctions({} as never).hasTraktSignIn()).toBe(true);
+  });
+
+  it("control: is false with no token file and no environment tokens", () => {
+    delete process.env.TRAKT_ACCESS_TOKEN;
+    delete process.env.TRAKT_REFRESH_TOKEN;
+    expect(new TraktMCPFunctions({} as never).hasTraktSignIn()).toBe(false);
+  });
+
+  it("is false without TRAKT_CLIENT_ID", () => {
+    delete process.env.TRAKT_CLIENT_ID;
+    expect(new TraktMCPFunctions({} as never).hasTraktSignIn()).toBe(false);
+  });
+
+  it("decides whether get_recommendations uses Trakt, not the TRAKT_ACCESS_TOKEN variable", async () => {
+    delete process.env.TRAKT_ACCESS_TOKEN;
+    const getRecommendations = vi.fn(async () => ({ content: [{ type: "text", text: "{}" }] }));
+    for (const signedIn of [true, false]) {
+      const trakt = {
+        hasTraktSignIn: vi.fn(() => signedIn),
+        traktGetUserStats: vi.fn(async () => ({})),
+        getWatchedMovieTitles: vi.fn(async () => [{ title: "Movie A", year: 2020, plays: 1 }]),
+      };
+      await createPlexToolRegistry({ getRecommendations } as unknown as PlexTools, { traktFunctions: trakt }).handle(
+        "get_recommendations",
+        { libraryKey: "1" }
+      );
+      expect(trakt.getWatchedMovieTitles).toHaveBeenCalledTimes(signedIn ? 1 : 0);
+    }
   });
 });
 

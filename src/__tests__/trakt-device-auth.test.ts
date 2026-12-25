@@ -250,3 +250,76 @@ describe("the active sign-in", () => {
     await b.done;
   });
 });
+
+describe("hardening", () => {
+  it("rejects start() when cancelled while the code was being requested", async () => {
+    let release!: () => void;
+    const api: DeviceAuthApi = {
+      requestDeviceCode: vi.fn(() => new Promise<TraktDeviceCode>((res) => (release = () => res(CODE)))),
+      pollDeviceToken: vi.fn(async () => pending() as { status: number; body: string }),
+    };
+    const { signIn } = make(api);
+    const started = signIn.start();
+    signIn.cancel();
+    release();
+    await expect(started).rejects.toThrow(/newer Trakt sign-in/);
+    await signIn.done;
+    expect(api.pollDeviceToken).not.toHaveBeenCalled();
+  });
+
+  it("keeps the poll interval between 1 and 60 seconds and the expiry at most 30 minutes", async () => {
+    for (const [interval, expected] of [[0.001, 1000], [1e6, 60_000]] as const) {
+      const { api } = fakeApi([tokens()], { ...CODE, interval });
+      const { signIn, sleeps } = make(api);
+      await signIn.start();
+      await signIn.done;
+      expect(sleeps[0]).toBe(expected);
+    }
+    const { api } = fakeApi([pending()], { ...CODE, expires_in: 1e308 });
+    const signIn = new DeviceSignIn(api, vi.fn(() => ({ accepted: true })), { sleep: async () => {}, now: () => 0 });
+    await signIn.start();
+    const state = signIn.state() as { expiresAt: number };
+    expect(state.expiresAt).toBe(30 * 60 * 1000);
+    signIn.cancel();
+    await signIn.done;
+  });
+
+  it("refuses a code reply with an odd user code or a link outside trakt.tv", async () => {
+    for (const bad of [
+      { user_code: "<b>click</b>" },
+      { verification_url: "https://evil.example/activate" },
+      { verification_url: "https://trakt.tv.evil.example/activate" },
+      { verification_url: "https://eviltrakt.tv/activate" },
+      { verification_url: "http://auth.trakt.tv/activate" },
+    ]) {
+      const { api } = fakeApi([pending()], { ...CODE, ...bad });
+      const { signIn } = make(api);
+      await expect(signIn.start()).rejects.toThrow(/unreadable code/);
+      await signIn.done;
+    }
+    for (const good of ["https://trakt.tv/activate", "https://auth.trakt.tv/activate"]) {
+      const { api } = fakeApi([tokens()], { ...CODE, verification_url: good });
+      const { signIn } = make(api);
+      await expect(signIn.start()).resolves.toMatchObject({ verification_url: good });
+      await signIn.done;
+    }
+  });
+
+  it("does not keep the process alive while it waits between polls", async () => {
+    const realSetTimeout = globalThis.setTimeout;
+    const unref = vi.fn();
+    const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number) => {
+      const handle = realSetTimeout(fn, 0);
+      return Object.assign(handle, { unref: () => (unref(ms), handle) });
+    }) as typeof setTimeout);
+    try {
+      const { api } = fakeApi([tokens()]);
+      const signIn = new DeviceSignIn(api, vi.fn(() => ({ accepted: true })));
+      await signIn.start();
+      await signIn.done;
+      expect(unref).toHaveBeenCalledWith(5000);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});

@@ -82,6 +82,7 @@ describe("get_recommendations and the configured Trakt account", () => {
   const ORIGINAL_TRAKT_TOKEN = process.env.TRAKT_ACCESS_TOKEN;
   let getRecommendations: ReturnType<typeof vi.fn>;
   let traktFunctions: {
+    hasTraktSignIn: Mock<() => boolean>;
     traktGetUserStats: Mock<() => Promise<Record<string, unknown>>>;
     getWatchedMovieTitles: Mock<() => Promise<Array<{ title: string; year: number; plays: number }> | null>>;
   };
@@ -90,6 +91,7 @@ describe("get_recommendations and the configured Trakt account", () => {
     process.env.TRAKT_ACCESS_TOKEN = "test-trakt-access";
     getRecommendations = vi.fn(async () => ({ content: [{ type: "text", text: "{}" }] }));
     traktFunctions = {
+      hasTraktSignIn: vi.fn(() => true),
       traktGetUserStats: vi.fn(async (): Promise<Record<string, unknown>> => ({ stats: { traktStats: { ratings: { distribution: { "9": 10 } } } } })),
       getWatchedMovieTitles: vi.fn(async () => [{ title: "Movie A", year: 2020, plays: 1 }]),
     };

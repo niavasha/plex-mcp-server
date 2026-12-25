@@ -61,7 +61,10 @@ function scrub(error: unknown): TraktRequestError {
     const d = data as Partial<TraktAPIError>;
     if (typeof d.error === 'string') oauthError = d.error;
     const text = d.error_description || d.error;
-    if (typeof text === 'string' && text) description = text;
+    // Trakt's text reaches the AI client verbatim, so strip control characters and cap its length.
+    if (typeof text === 'string' && text) {
+      description = text.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+    }
   }
   const message = description
     ? `Trakt API Error: ${description}`
@@ -93,7 +96,8 @@ export class TraktClient implements DeviceAuthApi {
     };
     this.http = axios.create({ baseURL: config.baseUrl, timeout: TRAKT_API_TIMEOUT, headers });
     // Sign-in calls: no Bearer header, no refresh-on-401 (a failed refresh must not refresh).
-    this.authHttp = axios.create({ baseURL: this.authUrl, timeout: TRAKT_API_TIMEOUT, headers });
+    // No redirects: following one would resend a refresh-token body to wherever it points.
+    this.authHttp = axios.create({ baseURL: this.authUrl, timeout: TRAKT_API_TIMEOUT, headers, maxRedirects: 0 });
     this.authHttp.interceptors.response.use(undefined, (error: unknown) => {
       throw scrub(error);
     });

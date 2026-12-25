@@ -14,7 +14,12 @@
 import type { TraktDeviceCode } from "./types.js";
 import { TraktRequestError } from "./errors.js";
 import { isValidToken } from "./token-store.js";
+// Its timer is unref'd, so a pending sign-in never keeps a stdio server alive.
 import { sleep as defaultSleep } from "../shared/utils.js";
+
+const MIN_INTERVAL_S = 1;
+const MAX_INTERVAL_S = 60;
+const MAX_EXPIRES_S = 30 * 60;
 
 export interface DeviceAuthApi {
   requestDeviceCode(): Promise<TraktDeviceCode>;
@@ -33,13 +38,24 @@ type OnTokens = (tokens: TokenReply) => { accepted: boolean; warning?: string };
 const SLOW_DOWN_MS = 1000;
 const CANCELLED = "Cancelled: a newer Trakt sign-in was started.";
 
+/** The link goes into tool output, so it must be Trakt's own https page. */
+function isTraktLink(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && (url.hostname === "trakt.tv" || url.hostname.endsWith(".trakt.tv"));
+  } catch {
+    return false;
+  }
+}
+
 function isDeviceCode(value: unknown): value is TraktDeviceCode {
   const v = value as Partial<TraktDeviceCode> | null;
   return (
     !!v &&
     typeof v.device_code === "string" && v.device_code.length > 0 &&
-    typeof v.user_code === "string" && v.user_code.length > 0 &&
-    typeof v.verification_url === "string" && v.verification_url.startsWith("https://") &&
+    typeof v.user_code === "string" && /^[A-Za-z0-9-]{4,16}$/.test(v.user_code) &&
+    isTraktLink(v.verification_url) &&
     typeof v.expires_in === "number" && v.expires_in > 0 &&
     typeof v.interval === "number" && v.interval > 0
   );
@@ -105,18 +121,25 @@ export class DeviceSignIn {
       throw new Error(message);
     }
     if (this.cancelled) {
+      // A newer sign-in replaced this one while Trakt was answering: its code will never be checked.
       this.finish({ status: "failed", message: CANCELLED });
-      return code;
+      throw new Error(CANCELLED);
     }
+    // Bound what Trakt sent: a tiny interval would poll in a tight loop, a huge expiry never ends.
+    const bounded: TraktDeviceCode = {
+      ...code,
+      interval: Math.min(MAX_INTERVAL_S, Math.max(MIN_INTERVAL_S, code.interval)),
+      expires_in: Math.min(MAX_EXPIRES_S, code.expires_in),
+    };
     this.current = {
       status: "pending",
-      userCode: code.user_code,
-      verificationUrl: code.verification_url,
-      expiresAt: this.now() + code.expires_in * 1000,
+      userCode: bounded.user_code,
+      verificationUrl: bounded.verification_url,
+      expiresAt: this.now() + bounded.expires_in * 1000,
     };
     this.looping = true;
-    void this.loop(code);
-    return code;
+    void this.loop(bounded);
+    return bounded;
   }
 
   cancel(): void {

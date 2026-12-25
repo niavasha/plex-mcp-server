@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } fr
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import {
   TraktTokenStore,
   TokenHolder,
@@ -150,6 +151,42 @@ describe("TraktTokenStore", () => {
     expect(() => store.write({ accessToken: "bad\nTRAKT_X=1", refreshToken: "R1", generation: 1 })).toThrow();
     expect(fs.existsSync(file)).toBe(false);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "refuses a token file that other users can write, warning once with the path",
+    () => {
+      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(file, "TRAKT_ACCESS_TOKEN=PLANTED\nTRAKT_REFRESH_TOKEN=PLANTEDR\n");
+      fs.chmodSync(file, 0o666);
+      const store = new TraktTokenStore(file);
+      expect(store.read()).toBeNull();
+      store.read();
+      expect(errSpy).toHaveBeenCalledTimes(1);
+      expect(errText()).toContain(file);
+      expect(errText()).not.toContain("PLANTED");
+    }
+  );
+
+  it("treats an absurd generation as unreadable, and refuses to write one", () => {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(file, "TRAKT_ACCESS_TOKEN=A1\nTRAKT_REFRESH_TOKEN=R1\nTRAKT_TOKEN_GENERATION=9007199254740991\n", {
+      mode: 0o600,
+    });
+    const store = new TraktTokenStore(file);
+    expect(store.read()).toBeNull();
+    expect(() => store.write({ accessToken: "A2", refreshToken: "R2", generation: 9007199254740991 })).toThrow();
+  });
+
+  it.skipIf(process.platform === "win32")("does not hang on a named pipe at the token path", () => {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    try {
+      execFileSync("mkfifo", [file]);
+    } catch {
+      return; // no mkfifo on this system: nothing to check
+    }
+    expect(new TraktTokenStore(file).read()).toBeNull();
+    expect(errText()).toContain("not a regular file");
+  });
 });
 
 describe("isValidToken", () => {
@@ -171,6 +208,23 @@ describe("TokenHolder", () => {
   it("uses the environment seed when the store is empty", () => {
     const holder = new TokenHolder(memStore(), { accessToken: "ENVA", refreshToken: "ENVR" });
     expect(holder.ensureLoaded()?.accessToken).toBe("ENVA");
+  });
+
+  it("can refresh from an environment refresh token on its own", async () => {
+    const holder = new TokenHolder(memStore(), { refreshToken: "ENVR" });
+    const post = vi.fn().mockResolvedValue({ access_token: "A1", refresh_token: "R1" });
+    await holder.refresh(post);
+    expect(post).toHaveBeenCalledWith("ENVR");
+    expect(holder.current()?.accessToken).toBe("A1");
+  });
+
+  it("numbers a pair after a newer one another process saved, even if this holder never loaded it", () => {
+    const store = memStore({ accessToken: "A3", refreshToken: "R3", generation: 3 });
+    const holder = new TokenHolder(store, {});
+    holder.ensureLoaded();
+    store.write({ accessToken: "A5", refreshToken: "R5", generation: 5 }); // saved elsewhere, not yet loaded here
+    holder.accept({ accessToken: "A6", refreshToken: "R6" }, holder.generation);
+    expect(store.disk()?.generation).toBe(6);
   });
 
   it("prefers the file over the environment, even a file with no counter", () => {
@@ -299,6 +353,28 @@ describe("TokenHolder", () => {
       await holder.refresh(post);
       expect(post).toHaveBeenCalledTimes(1);
       expect(holder.current()?.accessToken).toBe("A2");
+    });
+
+    it("on invalid_grant, keeps a newer pair this process already loaded during the refresh", async () => {
+      const store = memStore({ accessToken: "A1", refreshToken: "R1", generation: 1 });
+      const holder = new TokenHolder(store, {});
+      holder.ensureLoaded();
+      const post = vi.fn(async () => {
+        store.write({ accessToken: "A2", refreshToken: "R2", generation: 2 }); // another process refreshed
+        holder.ensureLoaded(); // a parallel request in this process picked it up
+        throw new TraktRequestError("refresh rejected", 400, "invalid_grant");
+      });
+      await expect(holder.refresh(post)).resolves.toBeUndefined();
+      expect(holder.current()?.accessToken).toBe("A2");
+    });
+
+    it("on a rate-limited refresh, says to try again rather than sign in again", async () => {
+      const holder = new TokenHolder(memStore({ accessToken: "A1", refreshToken: "R1", generation: 1 }), {});
+      holder.ensureLoaded();
+      const post = vi.fn().mockRejectedValue(new TraktRequestError("Trakt request failed (HTTP 429)", 429));
+      const err = (await holder.refresh(post).catch((e: unknown) => e)) as Error;
+      expect(err.message).toMatch(/busy|try again/i);
+      expect(err.message).not.toMatch(/trakt_authenticate/);
     });
 
     it("reports a lost reply without retrying", async () => {

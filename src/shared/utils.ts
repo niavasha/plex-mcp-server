@@ -15,8 +15,15 @@ export function validatePlexId(value: string | undefined, paramName: string): st
   return value;
 }
 
+/**
+ * Wait without keeping the process alive: the server's transport is what keeps
+ * it running, so a stdio server whose client has gone away can still exit even
+ * while a background wait (a rate-limit gap, a sign-in poll) is pending.
+ */
 export function sleep(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms));
+  return new Promise(resolve => {
+    setTimeout(resolve, ms).unref?.();
+  });
 }
 
 export function chunkArray<T>(array: T[], chunkSize: number): T[][] {
