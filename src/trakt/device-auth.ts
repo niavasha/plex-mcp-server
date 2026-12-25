@@ -15,7 +15,7 @@ import type { TraktDeviceCode } from "./types.js";
 import { TraktRequestError } from "./errors.js";
 import { isValidToken } from "./token-store.js";
 // Its timer is unref'd, so a pending sign-in never keeps a stdio server alive.
-import { sleep as defaultSleep } from "../shared/utils.js";
+import { unrefSleep as defaultSleep } from "../shared/utils.js";
 
 const MIN_INTERVAL_S = 1;
 const MAX_INTERVAL_S = 60;

@@ -15,12 +15,16 @@ export function validatePlexId(value: string | undefined, paramName: string): st
   return value;
 }
 
-/**
- * Wait without keeping the process alive: the server's transport is what keeps
- * it running, so a stdio server whose client has gone away can still exit even
- * while a background wait (a rate-limit gap, a sign-in poll) is pending.
- */
 export function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+/**
+ * A wait that does not keep the process alive. For background work only (the
+ * Trakt device sign-in loop): a stdio server whose client has gone away must be
+ * able to exit while a sign-in is still pending. Request-path waits use `sleep`.
+ */
+export function unrefSleep(ms: number): Promise<void> {
   return new Promise(resolve => {
     setTimeout(resolve, ms).unref?.();
   });

@@ -8,6 +8,7 @@ import { McpError } from "@modelcontextprotocol/sdk/types.js";
 vi.mock("../shared/utils.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../shared/utils.js")>()),
   sleep: vi.fn(async () => {}),
+  unrefSleep: vi.fn(async () => {}),
 }));
 
 import { TraktMCPFunctions, __resetTraktNoticeForTests } from "../trakt/mcp-functions.js";
