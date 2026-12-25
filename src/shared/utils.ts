@@ -19,6 +19,17 @@ export function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+/**
+ * A wait that does not keep the process alive. For background work only (the
+ * Trakt device sign-in loop): a stdio server whose client has gone away must be
+ * able to exit while a sign-in is still pending. Request-path waits use `sleep`.
+ */
+export function unrefSleep(ms: number): Promise<void> {
+  return new Promise(resolve => {
+    setTimeout(resolve, ms).unref?.();
+  });
+}
+
 export function chunkArray<T>(array: T[], chunkSize: number): T[][] {
   const chunks: T[][] = [];
   for (let i = 0; i < array.length; i += chunkSize) {

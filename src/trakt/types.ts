@@ -3,14 +3,19 @@
  * Based on Trakt API v2 specification
  */
 
+import type { TokenHolder } from './token-store.js';
+
 // Authentication Types
 export interface TraktConfig {
   baseUrl: string;
   clientId: string;
-  clientSecret: string;
-  redirectUri: string;
+  /** Trakt's OAuth host; defaults to https://auth.trakt.tv. */
+  authUrl?: string;
+  /** Seed tokens, used only when no `tokens` holder is given. */
   accessToken?: string;
   refreshToken?: string;
+  /** The process-wide holder that owns the current pair (see token-store.ts). */
+  tokens?: TokenHolder;
 }
 
 export interface TraktTokens {
@@ -20,6 +25,33 @@ export interface TraktTokens {
   token_type: string;
   scope: string;
   created_at: number;
+}
+
+/**
+ * A Trakt token pair as the server keeps it. `generation` orders pairs: each
+ * saved pair is one higher than the pair it replaced, so a stale pair (on disk
+ * or in another session) can never overwrite a newer one.
+ */
+export interface StoredTokens {
+  accessToken: string;
+  refreshToken: string;
+  generation: number;
+}
+
+/** Reply to POST https://auth.trakt.tv/oauth/device/code (Trakt device sign-in). */
+export interface TraktDeviceCode {
+  device_code: string;
+  user_code: string;
+  verification_url: string;
+  expires_in: number;
+  interval: number;
+}
+
+/** Where renewed tokens survive a restart (the env-style token file, or a test double). */
+export interface TokenPersistence {
+  readonly path: string;
+  read(): StoredTokens | null;
+  write(tokens: StoredTokens): void;
 }
 
 export interface TraktAuthStatus {

@@ -7,22 +7,33 @@ import { TraktClient } from './client.js';
 import { TraktSyncEngine, PlexAPIClient } from './sync.js';
 import { PlexToTraktMapper } from './mapper.js';
 import {
-  TraktConfig,
   SyncOptions,
   MCPStatsResponse
 } from './types.js';
 import { DEFAULT_TRAKT_API_URL, DEFAULT_BATCH_SIZE, ACHIEVEMENT_THRESHOLDS, TRAKT_PREVIEW_LIMIT } from './constants.js';
 import { SUMMARY_PREVIEW_LENGTH } from '../plex/constants.js';
 import { truncate, sanitizeSearchQuery } from '../shared/utils.js';
+import { TokenHolder, TraktTokenStore, getTokenHolder } from './token-store.js';
+import { DeviceSignIn, getActiveSignIn, replaceActiveSignIn } from './device-auth.js';
+import type { TransportMode } from '../shared/transport.js';
+
+let legacyNoticeShown = false;
+
+export function __resetTraktNoticeForTests(): void {
+  legacyNoticeShown = false;
+}
 
 export class TraktMCPFunctions {
   private traktClient!: TraktClient;
   private syncEngine!: TraktSyncEngine;
+  private tokenHolder!: TokenHolder;
   private mapper: PlexToTraktMapper;
   private isInitialized: boolean = false;
+  private readonly transport: TransportMode;
 
-  constructor(private plexClient: PlexAPIClient) {
+  constructor(private plexClient: PlexAPIClient, opts: { transport?: TransportMode } = {}) {
     this.mapper = new PlexToTraktMapper();
+    this.transport = opts.transport ?? 'stdio';
     // Client will be initialized when authentication is set up
   }
 
@@ -45,102 +56,164 @@ export class TraktMCPFunctions {
   }
 
   /**
+   * Whether Trakt is configured and holds a token pair (from the token file or the
+   * environment). get_recommendations uses Trakt only when this is true.
+   */
+  hasTraktSignIn(): boolean {
+    try {
+      this.initializeTraktClient();
+      const tokens = this.traktClient.ensureTokens();
+      return !!(tokens?.accessToken || tokens?.refreshToken);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Initialize Trakt client with configuration
    */
   private initializeTraktClient(): void {
     if (this.isInitialized) return;
 
-    const config: TraktConfig = {
-      baseUrl: process.env.TRAKT_BASE_URL || DEFAULT_TRAKT_API_URL,
-      clientId: process.env.TRAKT_CLIENT_ID || '',
-      clientSecret: process.env.TRAKT_CLIENT_SECRET || '',
-      redirectUri: process.env.TRAKT_REDIRECT_URI || 'urn:ietf:wg:oauth:2.0:oob',
-      accessToken: process.env.TRAKT_ACCESS_TOKEN,
-      refreshToken: process.env.TRAKT_REFRESH_TOKEN
-    };
-
-    if (!config.clientId || !config.clientSecret) {
-      throw new Error('TRAKT_CLIENT_ID and TRAKT_CLIENT_SECRET environment variables are required');
+    const clientId = process.env.TRAKT_CLIENT_ID || '';
+    if (!clientId) {
+      throw new Error('TRAKT_CLIENT_ID environment variable is required');
+    }
+    if (!legacyNoticeShown && (process.env.TRAKT_CLIENT_SECRET || process.env.TRAKT_REDIRECT_URI)) {
+      legacyNoticeShown = true;
+      console.error(
+        'Trakt: TRAKT_CLIENT_SECRET and TRAKT_REDIRECT_URI are no longer used and can be removed; ' +
+          'sign-in now needs only TRAKT_CLIENT_ID.'
+      );
     }
 
-    this.traktClient = new TraktClient(config);
+    // One holder per token file for the whole process: every session shares the
+    // newest pair, and the file (once written) wins over the environment tokens.
+    this.tokenHolder = getTokenHolder(TraktTokenStore.defaultPath(), {
+      accessToken: process.env.TRAKT_ACCESS_TOKEN,
+      refreshToken: process.env.TRAKT_REFRESH_TOKEN,
+    });
+    this.traktClient = new TraktClient({
+      baseUrl: process.env.TRAKT_BASE_URL || DEFAULT_TRAKT_API_URL,
+      clientId,
+      tokens: this.tokenHolder,
+    });
     this.syncEngine = new TraktSyncEngine(this.traktClient, this.plexClient);
     this.isInitialized = true;
   }
 
   /**
    * MCP Function: trakt_authenticate
-   * Start OAuth authentication flow
+   * Start a device-code sign-in: returns a short code and a link at once, and
+   * checks for approval in the background (a tool call cannot wait that long).
    */
-  async traktAuthenticate(state?: string): Promise<Record<string, unknown>> {
+  async traktAuthenticate(): Promise<Record<string, unknown>> {
     this.initializeTraktClient();
 
+    // One session must not be able to cancel another's sign-in and slip its own
+    // Trakt account in (possible over HTTP, where sessions are separate clients).
+    const current = getActiveSignIn();
+    const currentStatus = current?.state().status;
+    if (current && current.owner !== this && (currentStatus === 'starting' || currentStatus === 'pending')) {
+      return {
+        success: false,
+        error:
+          'A Trakt sign-in started in another session is still waiting for approval. ' +
+          'Try again once it has been approved or has expired.'
+      };
+    }
+
     try {
-      const authUrl = this.traktClient.generateAuthUrl(state);
-      
+      const holder = this.tokenHolder;
+      const signIn = new DeviceSignIn(
+        this.traktClient,
+        // Saved against the generation current when Trakt approves, so a refresh
+        // during the sign-in cannot make the new pair look stale.
+        (tokens) =>
+          holder.accept({ accessToken: tokens.access_token, refreshToken: tokens.refresh_token }, holder.generation),
+        { owner: this }
+      );
+      replaceActiveSignIn(signIn);
+      const code = await signIn.start();
+
       return {
         success: true,
-        authUrl,
-        instructions: [
-          '1. Open the provided URL in your browser',
-          '2. Authorize the application on Trakt.tv',
-          '3. Copy the authorization code from the callback',
-          '4. Use trakt_complete_auth with the code to complete setup'
-        ],
-        message: 'Visit the auth URL and complete authorization, then use trakt_complete_auth with the code'
+        verificationUrl: code.verification_url,
+        userCode: code.user_code,
+        expiresInSeconds: code.expires_in,
+        message:
+          `Open ${code.verification_url}, enter the code ${code.user_code} and approve the app, ` +
+          'then call trakt_complete_auth.',
       };
     } catch (error) {
       return {
         success: false,
-        error: error instanceof Error ? error.message : 'Authentication initialization failed'
+        error: error instanceof Error ? error.message : 'Could not start Trakt sign-in.'
       };
     }
   }
 
   /**
    * MCP Function: trakt_complete_auth
-   * Complete OAuth flow with authorization code
+   * Report the sign-in started by trakt_authenticate. Never returns tokens: they
+   * are saved to the token file and renewed automatically.
    */
-  async traktCompleteAuth(code: string): Promise<Record<string, unknown>> {
-    if (!this.isInitialized) {
+  async traktCompleteAuth(_code?: string): Promise<Record<string, unknown>> {
+    const signIn = getActiveSignIn();
+    if (!signIn) {
       return {
+        status: 'none',
         success: false,
-        error: 'Trakt client not initialized. Call trakt_authenticate first.'
+        message: 'No Trakt sign-in is in progress. Run trakt_authenticate to start one.'
       };
     }
 
-    try {
-      const tokens = await this.traktClient.exchangeCodeForToken(code);
-      const user = await this.traktClient.getCurrentUser();
+    const state = signIn.state();
+    if (state.status === 'starting' || state.status === 'pending') {
+      const reply: Record<string, unknown> = {
+        status: 'pending',
+        success: false,
+        message: 'Waiting for the code to be approved on Trakt. Call trakt_complete_auth again once it is.'
+      };
+      // Only the session that started the sign-in sees its code.
+      if (signIn.owner === this && state.status === 'pending') {
+        reply.userCode = state.userCode;
+        reply.verificationUrl = state.verificationUrl;
+      }
+      return reply;
+    }
 
-      return {
+    // Another session's result is reported as such, never as this session's sign-in.
+    if (signIn.owner !== this) {
+      return state.status === 'approved'
+        ? { status: 'approved', success: true, ownSignIn: false, message: 'A Trakt sign-in started in another session was approved.' }
+        : { status: state.status, success: false, ownSignIn: false, error: `A Trakt sign-in started in another session ended (${state.status}).` };
+    }
+
+    if (state.status === 'approved') {
+      this.initializeTraktClient();
+      let username: string | undefined;
+      try {
+        username = (await this.traktClient.getCurrentUser()).username;
+      } catch {
+        username = undefined;
+      }
+      const reply: Record<string, unknown> = {
+        status: 'approved',
         success: true,
-        user: {
-          username: user.username,
-          name: user.name,
-          vip: user.vip
-        },
-        tokens: {
-          access_token: tokens.access_token,
-          refresh_token: tokens.refresh_token,
-          expires_in: tokens.expires_in,
-          scope: tokens.scope,
-          created_at: tokens.created_at
-        },
-        message: 'Authentication successful! Add these to your environment config to persist across restarts:',
-        env_config: `TRAKT_ACCESS_TOKEN=${tokens.access_token}\nTRAKT_REFRESH_TOKEN=${tokens.refresh_token}`,
-        nextSteps: [
-          'Add the above TRAKT_ACCESS_TOKEN and TRAKT_REFRESH_TOKEN to your MCP client env config or .env file',
-          'Use trakt_get_auth_status to verify authentication',
-          'Start syncing with trakt_sync_to_trakt'
-        ]
+        user: { username },
+        message: state.warning
+          ? 'Signed in to Trakt, but the tokens could not be saved: you will need to sign in again after the server restarts.'
+          : 'Signed in to Trakt. The tokens are saved and renewed automatically.'
       };
-    } catch (error) {
-      return {
-        success: false,
-        error: error instanceof Error ? error.message : 'Token exchange failed'
-      };
+      // A remote HTTP client has no use for, and should not learn, a server path; and
+      // naming a file that was never written would mislead.
+      if (this.transport === 'stdio' && !state.warning) reply.tokenFile = TraktTokenStore.defaultPath();
+      if (state.warning) reply.warning = state.warning;
+      return reply;
     }
+
+    return { status: state.status, success: false, error: state.message };
   }
 
   /**

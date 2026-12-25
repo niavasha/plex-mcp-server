@@ -159,6 +159,16 @@ docker run -i --rm --no-healthcheck \
 The optional Trakt, Sonarr and Radarr variables from
 [Configuration](#configuration) are passed the same way, with `-e`.
 
+To use Trakt from the container, also mount a host folder at `/data`, where the
+server saves your Trakt sign-in (`/data/trakt.env`). Add
+`-v /path/on/host/plex-mcp-trakt:/data` to either command above. Without it the
+sign-in is lost whenever the container is removed, and with `--rm` that is every
+time it stops. Make the folder owned by UID 1000 with mode 700
+(`sudo chown 1000:1000 <folder> && chmod 700 <folder>`). Mount the folder, not a
+single file, because the file is replaced by a rename. Over HTTP, sign-in is off
+unless `TRAKT_ALLOW_HTTP_SIGN_IN=true`. See the
+[Trakt setup guide](docs/trakt-setup-guide.md#http-mode-and-docker).
+
 ### Configuration
 
 1. **Get your Plex token** (see [instructions below](#getting-your-plex-token))
@@ -181,8 +191,7 @@ The optional Trakt, Sonarr and Radarr variables from
         "RADARR_URL": "http://localhost:7878",
         "RADARR_API_KEY": "optional_radarr_api_key",
 
-        "TRAKT_CLIENT_ID": "optional_trakt_client_id",
-        "TRAKT_CLIENT_SECRET": "optional_trakt_client_secret"
+        "TRAKT_CLIENT_ID": "optional_trakt_client_id"
       }
     }
   }
@@ -195,7 +204,7 @@ The optional Trakt, Sonarr and Radarr variables from
 
 > **Sonarr/Radarr API keys** can be found at **Settings > General > API Key** in each app's web UI.
 
-> **Trakt.tv setup** requires a [Trakt OAuth application](https://trakt.tv/oauth/applications). Create one with redirect URI `urn:ietf:wg:oauth:2.0:oob`, then add the Client ID and Secret to your config. Once the server is running, ask your AI assistant to "authenticate with Trakt" — it will guide you through the OAuth flow. See the [Trakt setup guide](docs/trakt-setup-guide.md) for detailed instructions.
+> **Trakt.tv setup** needs only the Client ID of a [Trakt API app](https://app.trakt.tv/settings/apps/api/new): no Client Secret and no redirect URI. Once the server is running, ask your AI assistant to "sign in to Trakt": it shows a short code and a link, you approve it on any device, and the server saves and renews the tokens itself (in `~/.config/plex-mcp-server/trakt.env`, or `TRAKT_TOKEN_FILE`). In HTTP mode, sign-in is off unless `TRAKT_ALLOW_HTTP_SIGN_IN=true`. See the [Trakt setup guide](docs/trakt-setup-guide.md) for details. `TRAKT_CLIENT_SECRET` and `TRAKT_REDIRECT_URI` are no longer used.
 
 ### Compact Responses (optional)
 
@@ -259,7 +268,7 @@ Once configured, you can ask your AI assistant:
 
 **Sync Plex watch history to Trakt:**
 1. Set up Trakt credentials (see above)
-2. Ask: *"Authenticate with Trakt"* — follow the OAuth flow
+2. Ask: *"Sign in to Trakt"* — open the link it gives you and enter the code
 3. Ask: *"Do a dry run sync of my Plex history to Trakt"* — preview what would sync
 4. Ask: *"Sync my Plex watch history to Trakt"* — run the actual sync
 
@@ -376,8 +385,8 @@ Set `PLEX_ENABLE_MUTATIVE_OPS=true` to enable these tools. They allow your AI as
 
 | Function | Description |
 |----------|-------------|
-| `trakt_authenticate` | Start Trakt.tv OAuth flow |
-| `trakt_complete_auth` | Complete authentication |
+| `trakt_authenticate` | Start Trakt.tv sign-in (returns a code and a link to approve) |
+| `trakt_complete_auth` | Report whether the sign-in has been approved |
 | `trakt_get_auth_status` | Check auth status |
 | `trakt_sync_to_trakt` | Sync Plex history to Trakt |
 | `trakt_sync_from_trakt` | Get Trakt data for comparison |
@@ -520,9 +529,10 @@ Merged contributors are credited in [CONTRIBUTORS.md](CONTRIBUTORS.md). Please u
 - For large Radarr libraries (20k+ movies), the initial `radarr_get_movies` call may take up to 30 seconds
 
 **Trakt authentication issues:**
-- Ensure `TRAKT_CLIENT_ID` and `TRAKT_CLIENT_SECRET` are both set
-- Use the `trakt_authenticate` tool to start the OAuth flow
-- Complete authentication with `trakt_complete_auth` using the code from Trakt
+- Ensure `TRAKT_CLIENT_ID` is set (the Client Secret is no longer needed)
+- Use the `trakt_authenticate` tool, open the link and enter the code within its time limit
+- Call `trakt_complete_auth` to confirm; if it reports `expired` or `failed`, start again
+- "Trakt sign-in has expired": the saved tokens can no longer be renewed; sign in again
 
 **MCP client issues:**
 - Ensure the path is set to `build/plex-mcp-server.js` (the unified server)

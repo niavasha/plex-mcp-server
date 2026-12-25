@@ -6,23 +6,22 @@
 export const TRAKT_TOOL_SCHEMAS = [
   {
     name: "trakt_authenticate",
-    description: "Start Trakt.tv OAuth authentication process",
+    description:
+      "Start Trakt.tv sign-in. Returns a short code and a link: open the link on any device, enter the code and approve, then call trakt_complete_auth.",
     inputSchema: {
       type: "object" as const,
-      properties: {
-        state: { type: "string", description: "Optional state parameter for OAuth flow" },
-      },
+      properties: {},
     },
   },
   {
     name: "trakt_complete_auth",
-    description: "Complete Trakt.tv authentication with authorization code",
+    description:
+      "Check whether the Trakt.tv sign-in started by trakt_authenticate has been approved. Tokens are saved by the server and never returned.",
     inputSchema: {
       type: "object" as const,
       properties: {
-        code: { type: "string", description: "Authorization code from Trakt OAuth callback" },
+        code: { type: "string", description: "Ignored; kept for older clients" },
       },
-      required: ["code"],
     },
   },
   {
