@@ -3,14 +3,23 @@
  * Based on Trakt API v2 specification
  */
 
+import type { TokenHolder } from './token-store.js';
+
 // Authentication Types
 export interface TraktConfig {
   baseUrl: string;
   clientId: string;
-  clientSecret: string;
-  redirectUri: string;
+  /** Trakt's OAuth host; defaults to https://auth.trakt.tv. */
+  authUrl?: string;
+  /** Seed tokens, used only when no `tokens` holder is given. */
   accessToken?: string;
   refreshToken?: string;
+  /** The process-wide holder that owns the current pair (see token-store.ts). */
+  tokens?: TokenHolder;
+  /** @deprecated Not sent by the client; removed with the out-of-band flow. */
+  clientSecret?: string;
+  /** @deprecated Used only by the out-of-band flow, which is being removed. */
+  redirectUri?: string;
 }
 
 export interface TraktTokens {
