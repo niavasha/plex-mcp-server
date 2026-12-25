@@ -170,13 +170,17 @@ Once authenticated, you have access to these Trakt functions:
 
 ### Where the tokens are kept
 
-After a sign-in, and after every automatic renewal, the server writes the newest tokens to its token file: `~/.config/plex-mcp-server/trakt.env` unless `TRAKT_TOKEN_FILE` says otherwise. The folder is created readable only by you (mode 700) and the file is mode 600. Trakt refresh tokens work only once, so this file is what lets a sign-in survive a restart; if it exists, it wins over `TRAKT_ACCESS_TOKEN` and `TRAKT_REFRESH_TOKEN`. To sign out on this machine, delete the file. The server warns once if the token file can be read by other users (run `chmod 600` on it), and ignores, with a warning, a token file that is a symlink or incomplete.
+After a sign-in, and after every automatic renewal, the server writes the newest tokens to its token file: `~/.config/plex-mcp-server/trakt.env` unless `TRAKT_TOKEN_FILE` says otherwise. The folder is created readable only by you (mode 700) and the file is mode 600. Trakt refresh tokens work only once, so this file is what lets a sign-in survive a restart; if it exists, it wins over `TRAKT_ACCESS_TOKEN` and `TRAKT_REFRESH_TOKEN`.
+
+To sign out on this machine: stop the server first (a running server keeps the tokens in memory and writes the file again at its next renewal), delete the file, remove any `TRAKT_ACCESS_TOKEN` and `TRAKT_REFRESH_TOKEN` from your settings, and revoke the app under your Trakt account's connected apps.
+
+The server checks the file before trusting it. It ignores, with a warning on stderr, a token file that is a symlink or not a regular file, is incomplete, is owned by another user, or can be changed by other users: any of those could hold tokens planted by someone else. It warns, but still uses the file, if other users can read it (run `chmod 600` on it).
 
 ### HTTP mode and Docker
 
-In HTTP mode the server has no client authentication, so anyone who can reach it could sign it into their own Trakt account. The two sign-in tools are therefore refused over HTTP unless you set `TRAKT_ALLOW_HTTP_SIGN_IN=true`. Every other Trakt tool works as normal.
+In HTTP mode the server has no client authentication, so anyone who can reach it could sign it into their own Trakt account. The two sign-in tools are therefore refused over HTTP unless you set `TRAKT_ALLOW_HTTP_SIGN_IN=true`. Every other Trakt tool works as normal. Even with the flag on, a session cannot cancel a sign-in another session started while it is waiting for approval, and a session is never shown another session's sign-in as its own. Turn the flag on only for the sign-in itself, with the port reachable only from your machine.
 
-The Docker image saves tokens to `/data/trakt.env`. Mount a host folder there, writable by UID 1000, so the sign-in survives container restarts (mount the folder, not a single file: the file is replaced by a rename). For the first sign-in, either run the container once with `-e TRAKT_ALLOW_HTTP_SIGN_IN=true`, sign in, and restart it without the flag; or sign in on the host over stdio with `TRAKT_TOKEN_FILE` pointing into the folder you mount.
+The Docker image saves tokens to `/data/trakt.env`. Mount a host folder there so the sign-in survives the container (mount the folder, not a single file: the file is replaced by a rename). Make the folder owned by UID 1000, the container's user, with mode 700; a folder others can write to lets them plant a token file, which the server then refuses. For the first sign-in, run the container once with `-e TRAKT_ALLOW_HTTP_SIGN_IN=true` and the port published on `127.0.0.1`, sign in, then restart it without the flag. Signing in on the host instead, with `TRAKT_TOKEN_FILE` pointing into the folder, works only if your host user is UID 1000, because the container refuses a token file owned by another user.
 
 ### Sync Options
 

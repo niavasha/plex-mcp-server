@@ -159,6 +159,16 @@ docker run -i --rm --no-healthcheck \
 The optional Trakt, Sonarr and Radarr variables from
 [Configuration](#configuration) are passed the same way, with `-e`.
 
+To use Trakt from the container, also mount a host folder at `/data`, where the
+server saves your Trakt sign-in (`/data/trakt.env`). Add
+`-v /path/on/host/plex-mcp-trakt:/data` to either command above. Without it the
+sign-in is lost whenever the container is removed, and with `--rm` that is every
+time it stops. Make the folder owned by UID 1000 with mode 700
+(`sudo chown 1000:1000 <folder> && chmod 700 <folder>`). Mount the folder, not a
+single file, because the file is replaced by a rename. Over HTTP, sign-in is off
+unless `TRAKT_ALLOW_HTTP_SIGN_IN=true`. See the
+[Trakt setup guide](docs/trakt-setup-guide.md#http-mode-and-docker).
+
 ### Configuration
 
 1. **Get your Plex token** (see [instructions below](#getting-your-plex-token))

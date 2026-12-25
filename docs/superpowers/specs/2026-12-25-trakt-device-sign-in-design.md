@@ -128,6 +128,18 @@ Two plan critiques (security and concurrency) and a re-check changed the design 
 
 **Docker** saves tokens to `/data/trakt.env`. The image creates `/data` for UID 1000, and the docs say to mount a host folder there. A single-file mount won't work, because the file is replaced by a rename.
 
+**Fixes from the final code and security review:**
+- `get_recommendations` now uses Trakt whenever the server holds tokens. Before this fix it checked only the `TRAKT_ACCESS_TOKEN` variable, which a device sign-in never sets.
+- One session can no longer cancel another session's sign-in while it waits for approval, and is never shown another session's approval as its own. Otherwise, with `TRAKT_ALLOW_HTTP_SIGN_IN` on, a stranger could swap in their own Trakt account.
+- A token file owned by another user, or one that others can write, is refused. So is a generation above 10^12, which a crafted file could otherwise use to block every later save. A named pipe at the path no longer freezes the server.
+- The device code reply is bounded: the poll interval is held between 1 and 60 seconds and the expiry at 30 minutes at most. The code must look like a code, and the link must be an https page on trakt.tv.
+- Sign-in calls don't follow redirects, so a refresh token is never resent elsewhere.
+- Trakt's error text is cleaned of control characters and cut to 200 characters before it reaches the AI client.
+- Waits no longer keep a stdio server alive after its client has gone.
+- A refresh token on its own is enough to start from.
+- A rate-limited refresh says to try again rather than to sign in again.
+- "Approved" no longer claims the tokens were saved when they weren't.
+
 **The lock decision is still open.** A probe that reuses a spent refresh token on a throwaway second Trakt session will show whether Trakt then cancels the whole session. If it does, refresh needs a lock file across processes; if not, the single re-read on `invalid_grant` is enough. At the time of writing the probe hasn't been run, because only the repo owner can run it.
 
 ## Known risks and unknowns

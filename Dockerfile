@@ -35,9 +35,9 @@ RUN npm ci --omit=dev && npm cache clean --force
 
 COPY --from=build /app/build ./build
 
-# Renewed Trakt tokens are saved here. Mount a host FOLDER at /data (writable by
-# UID 1000) to keep the Trakt sign-in across container restarts; a single-file
-# bind mount does not work, because the file is replaced by a rename.
+# Renewed Trakt tokens are saved here. Mount a host FOLDER at /data, owned by
+# UID 1000 with mode 700, to keep the Trakt sign-in across container restarts; a
+# single-file bind mount does not work, because the file is replaced by a rename.
 ENV TRAKT_TOKEN_FILE=/data/trakt.env
 RUN mkdir -p /data && chown 1000:1000 /data && chmod 700 /data
 
