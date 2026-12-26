@@ -86,6 +86,13 @@ jobs:
       - name: Run tests
         run: npm test
 
+      - name: Report MCP tool definition sizes
+        if: matrix.node-version == 24
+        continue-on-error: true
+        run: |
+          npm install --prefix .github/catalog --no-save --no-package-lock --ignore-scripts --no-audit --no-fund tare-mcp@0.8.0
+          node .github/catalog/report.mjs
+
   # A push of N commits fires one workflow run, against the head SHA only, so
   # every commit between the previous head and the new one lands on main having
   # never been compiled or tested. That is invisible until someone bisects and
