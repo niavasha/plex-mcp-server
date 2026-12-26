@@ -71,6 +71,9 @@ jspm_packages/
 .env.test.local
 .env.production.local
 .env.local
+# Any other .env variant (e.g. sed backups like .env.bak) can hold live secrets
+.env.*
+!.env.example
 
 # parcel-bundler cache (https://parceljs.org/)
 .cache

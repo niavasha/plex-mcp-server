@@ -179,7 +179,8 @@ export interface TraktWatchedMovie extends TraktWatchedItem {
 
 export interface TraktWatchedShow extends TraktWatchedItem {
   show: TraktShow;
-  seasons: Array<{
+  /** No longer sent by /sync/watched/shows, whatever `extended=` asks for (checked 2026-12-25). */
+  seasons?: Array<{
     number: number;
     episodes: Array<{
       number: number;
