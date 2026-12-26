@@ -84,7 +84,8 @@ commit or remove the source change) and publish again. CI's Build & Test job
 runs `npm run prepublishOnly` on every pull request, so the full check is
 proven on a runner before a release depends on it. Within the ordinary test
 run, the same file checks only the first point and, once `build/` exists, that
-nothing the source compiles to is missing.
+every compiled file in it is packed, so a `files` list that packs too little
+fails there too.
 
 npm skips `prepublishOnly` in two cases: when scripts are turned off
 (`npm publish --ignore-scripts`, or `ignore-scripts=true` in an `.npmrc`), and

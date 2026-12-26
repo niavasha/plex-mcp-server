@@ -14,16 +14,17 @@ import { fileURLToPath } from "node:url";
  *
  * This lists the tarball with `npm pack --dry-run` and requires every path in
  * it to be compiled output or one of npm's standard top-level documents, and
- * every file the current source compiles to to be in it once built. npm adds
- * any top-level README*, LICENSE*, LICENCE* or COPYING* file whatever "files"
- * says, so a backup such as README.md.bak is caught here and nowhere else.
+ * every compiled file in build/ to be in it. npm adds any top-level README*,
+ * LICENSE*, LICENCE* or COPYING* file whatever "files" says, so a backup such
+ * as README.md.bak is caught here and nowhere else.
  *
  * The prepublishOnly script deletes build/, rebuilds it and runs this file, so
  * every `npm publish` checks the folder exactly as it will ship. Two checks run
- * only then: the compiled files must be nothing but the output of source that
- * git tracks, and everything that goes into the package must be committed. Outside
- * a publish, build/ can legitimately hold output of deleted source (CI's
- * per-commit job builds every commit in one folder), and it never ships.
+ * only then: the compiled files must be exactly the output of source that git
+ * tracks, and everything that goes into the package must be committed. Outside
+ * a publish, build/ may be older or newer than the source (CI's per-commit job
+ * builds every commit in one folder; a developer adds a file without
+ * rebuilding), and it never ships.
  */
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
@@ -80,18 +81,25 @@ function uncommitted(): string[] {
   return [...changed.split("\n").filter(Boolean), ...hidden];
 }
 
-/** Every file under src/ on disk, as src/… paths. */
-function sourcesOnDisk(): string[] {
+/**
+ * Every compiled file in build/ on disk, outside build/__tests__/. Comparing
+ * the package with what is actually built, rather than with what the source
+ * would produce, keeps a build that predates new source from failing here.
+ */
+function compiledOnDisk(): string[] {
   const found: string[] = [];
   const walk = (dir: string): void => {
     for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
       const path = `${dir}/${entry.name}`;
-      if (entry.isDirectory()) walk(path);
-      else found.push(path);
+      if (entry.isDirectory()) {
+        if (path !== "build/__tests__") walk(path);
+      } else if (path.endsWith(".js") || path.endsWith(".d.ts")) {
+        found.push(path);
+      }
     }
   };
-  walk("src");
-  return found;
+  walk("build");
+  return found.sort();
 }
 
 /**
@@ -174,13 +182,14 @@ describe("npm package contents", () => {
     expect(entryPoints.filter((path) => !packed.includes(path))).toEqual([]);
   });
 
-  it.skipIf(!built)("packs everything the current source compiles to", () => {
-    expect(compiledFrom(sourcesOnDisk()).filter((path) => !packed.includes(path))).toEqual([]);
+  it.skipIf(!built)("packs every compiled file in build/", () => {
+    expect(compiledOnDisk().filter((path) => !packed.includes(path))).toEqual([]);
   });
 
-  it.runIf(publishing)("publishes nothing but what the tracked source compiles to", () => {
-    const expected = new Set(compiledFrom(sourcesInGit()));
-    expect(packed.filter((path) => path.startsWith("build/") && !expected.has(path))).toEqual([]);
+  it.runIf(publishing)("publishes exactly what the tracked source compiles to", () => {
+    expect(packed.filter((path) => path.startsWith("build/")).sort()).toEqual(
+      compiledFrom(sourcesInGit())
+    );
   });
 
   it.runIf(publishing)("publishes only committed files", () => {
