@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { TraktMCPFunctions } from "../trakt/mcp-functions.js";
 import { TRAKT_PREVIEW_LIMIT } from "../trakt/constants.js";
+import { TraktPagingError } from "../trakt/errors.js";
 import { SUMMARY_PREVIEW_LENGTH } from "../plex/constants.js";
 
 const LONG_OVERVIEW = "C".repeat(1000);
@@ -104,6 +105,68 @@ describe("TraktMCPFunctions", () => {
       expect(data.movies.items.length).toBe(TRAKT_PREVIEW_LIMIT);
       expect(data.movies.totalShowing).toBe(TRAKT_PREVIEW_LIMIT);
       expect(data.shows.items.length).toBe(TRAKT_PREVIEW_LIMIT);
+    });
+
+    type SyncData = {
+      movies: { count: number; items: Array<{ title: string }> };
+      shows: { count: number; items: Array<{ title: string; totalEpisodes: number | null }> };
+    };
+    const movie = { movie: { title: "Heat", year: 1995 }, plays: 1, last_watched_at: "2026-01-01" };
+    const show = (extra: Record<string, unknown>) => ({
+      show: { title: "Severance", year: 2022 },
+      plays: 9,
+      last_watched_at: "2026-01-01",
+      ...extra,
+    });
+    async function syncWith(shows: unknown[]) {
+      // @ts-expect-error — force init for test
+      trakt.isInitialized = true;
+      // @ts-expect-error — mock traktClient
+      trakt.traktClient = {
+        getWatchedMovies: vi.fn().mockResolvedValue([movie]),
+        getWatchedShows: vi.fn().mockResolvedValue(shows),
+      };
+      return trakt.traktSyncFromTrakt();
+    }
+
+    it("still succeeds when Trakt sends shows without seasons (the live shape), counting no episodes", async () => {
+      const result = await syncWith([show({})]);
+      expect(result.success).toBe(true);
+      const data = result.trakt_data as SyncData;
+      expect(data.movies.items.map((m) => m.title)).toEqual(["Heat"]);
+      expect(data.shows.count).toBe(1);
+      expect(data.shows.items[0].totalEpisodes).toBeNull();
+    });
+
+    it("adds up the episodes across seasons when Trakt sends them", async () => {
+      const result = await syncWith([
+        show({ seasons: [{ number: 1, episodes: [{}, {}] }, { number: 2, episodes: [{}, {}, {}] }] }),
+      ]);
+      expect((result.trakt_data as SyncData).shows.items[0].totalEpisodes).toBe(5);
+    });
+
+    it("counts an empty seasons list as no episodes, not as unknown", async () => {
+      const result = await syncWith([show({ seasons: [] })]);
+      expect((result.trakt_data as SyncData).shows.items[0].totalEpisodes).toBe(0);
+    });
+  });
+
+  describe("getWatchedMovieTitles", () => {
+    it("returns null and says why on stderr when the paged read fails", async () => {
+      const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        // @ts-expect-error — force init for test
+        trakt.isInitialized = true;
+        // @ts-expect-error — mock traktClient
+        trakt.traktClient = {
+          getWatchedMovies: vi.fn().mockRejectedValue(new TraktPagingError("Trakt listing /sync/watched/movies failed on page 7")),
+        };
+        await expect(trakt.getWatchedMovieTitles()).resolves.toBeNull();
+        const lines = errSpy.mock.calls.map((c) => c.join(" "));
+        expect(lines.some((l) => l.includes("failed on page 7"))).toBe(true);
+      } finally {
+        errSpy.mockRestore();
+      }
     });
   });
 });

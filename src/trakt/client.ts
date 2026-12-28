@@ -3,7 +3,7 @@
  * Handles authentication, rate limiting, and API communication
  */
 
-import axios, { AxiosInstance, AxiosError, InternalAxiosRequestConfig } from 'axios';
+import axios, { AxiosInstance, AxiosError, AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 import {
   TraktConfig,
   TraktUser,
@@ -26,11 +26,14 @@ import {
   TRAKT_API_TIMEOUT,
   TRAKT_INITIAL_RATE_LIMIT_DELAY,
   TRAKT_DEFAULT_RETRY_AFTER,
+  TRAKT_MAX_RETRY_AFTER,
   TRAKT_RATE_LIMIT_BACKOFF_MULTIPLIER,
+  TRAKT_PAGE_SIZE,
+  TRAKT_MAX_PAGES,
 } from './constants.js';
 import { sleep } from '../shared/utils.js';
 import { TokenHolder } from './token-store.js';
-import { TraktRequestError } from './errors.js';
+import { TraktPagingError, TraktRequestError } from './errors.js';
 import type { DeviceAuthApi } from './device-auth.js';
 
 export interface TraktSearchResult {
@@ -40,10 +43,12 @@ export interface TraktSearchResult {
   show?: TraktShow;
 }
 
-/** What each API request remembers about the token it was sent with. */
+/** What each API request remembers about the token it was sent with, and when it was sent. */
 type TrackedConfig = InternalAxiosRequestConfig & {
   _traktGeneration?: number;
   _traktRetried?: boolean;
+  /** How many 429s the client had seen when this request was sent. */
+  _traktRateLimits?: number;
 };
 
 /**
@@ -59,11 +64,20 @@ function scrub(error: unknown): TraktRequestError {
   let description: string | undefined;
   if (data && typeof data === 'object') {
     const d = data as Partial<TraktAPIError>;
-    if (typeof d.error === 'string') oauthError = d.error;
+    // Callers compare this code and quote it in messages, so keep it only when it is one
+    // (such as "invalid_grant"), never as free text.
+    if (typeof d.error === 'string' && /^[a-z_]{1,64}$/.test(d.error)) oauthError = d.error;
     const text = d.error_description || d.error;
-    // Trakt's text reaches the AI client verbatim, so strip control characters and cap its length.
+    // Trakt's text reaches the AI client and stderr verbatim, so strip every control and
+    // format character (C0/C1 controls, bidi and zero-width marks, line separators), the
+    // invisible variation selectors and filler letters that could hide text from a reader,
+    // and cap its length.
     if (typeof text === 'string' && text) {
-      description = text.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+      description = text
+        .replace(/[\p{Cc}\p{Cf}\u2028\u2029\u034f\u115f\u1160\u3164\uffa0\ufe00-\ufe0f\u{e0100}-\u{e01ef}]+/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 200);
     }
   }
   const message = description
@@ -74,6 +88,31 @@ function scrub(error: unknown): TraktRequestError {
   return new TraktRequestError(message, status, oauthError);
 }
 
+/**
+ * A pagination header as a non-negative integer, or undefined when it is absent.
+ * A header that is present but unreadable ("", "abc", "-1", "2.5") is a TraktPagingError:
+ * taken for "absent", it would end the walk on page 1 and pass one page off as the list.
+ * The message never quotes the value.
+ */
+function paginationHeader(response: AxiosResponse<unknown>, name: string, path: string, page: number): number | undefined {
+  const raw: unknown = (response.headers as Record<string, unknown> | undefined)?.[name];
+  if (raw === undefined || raw === null) return undefined;
+  const text = typeof raw === 'string' || typeof raw === 'number' ? String(raw).trim() : '';
+  if (!/^\d+$/.test(text)) {
+    throw new TraktPagingError(`Trakt listing ${path} sent an unreadable ${name} header on page ${page}`);
+  }
+  return Number(text);
+}
+
+/**
+ * Seconds to wait from a Retry-After header, at most TRAKT_MAX_RETRY_AFTER; a missing,
+ * date-form or other value gets the default.
+ */
+function retryAfterSeconds(raw: unknown): number {
+  const text = typeof raw === 'string' || typeof raw === 'number' ? String(raw).trim() : '';
+  return /^\d+$/.test(text) ? Math.min(Number(text), TRAKT_MAX_RETRY_AFTER) : TRAKT_DEFAULT_RETRY_AFTER;
+}
+
 export class TraktClient implements DeviceAuthApi {
   private config: TraktConfig;
   private readonly authUrl: string;
@@ -82,6 +121,8 @@ export class TraktClient implements DeviceAuthApi {
   private authHttp: AxiosInstance;
   private rateLimitDelay: number = TRAKT_INITIAL_RATE_LIMIT_DELAY;
   private lastRequestTime: number = 0;
+  /** 429s seen so far: only a request sent after the latest one may end its back-off. */
+  private rateLimits: number = 0;
 
   constructor(config: TraktConfig) {
     this.config = config;
@@ -108,13 +149,19 @@ export class TraktClient implements DeviceAuthApi {
   private setupInterceptors(): void {
     // Request interceptor for authentication and rate limiting
     this.http.interceptors.request.use(async (config: TrackedConfig) => {
-      // Rate limiting - ensure we don't exceed limits
-      const now = Date.now();
-      const timeSinceLastRequest = now - this.lastRequestTime;
-      if (timeSinceLastRequest < this.rateLimitDelay) {
-        await sleep(this.rateLimitDelay - timeSinceLastRequest);
-      }
+      // Rate limiting - ensure we don't exceed limits. A 429 that lands while this
+      // request waits its turn raises the spacing, so wait again against the new value:
+      // otherwise the request goes out inside that 429's Retry-After window.
+      let rateLimitsSeen: number;
+      do {
+        rateLimitsSeen = this.rateLimits;
+        const timeSinceLastRequest = Date.now() - this.lastRequestTime;
+        if (timeSinceLastRequest < this.rateLimitDelay) {
+          await sleep(this.rateLimitDelay - timeSinceLastRequest);
+        }
+      } while (rateLimitsSeen !== this.rateLimits);
       this.lastRequestTime = Date.now();
+      config._traktRateLimits = rateLimitsSeen;
 
       // The shared holder may have a newer pair than this client last used
       // (another session refreshed, or a sign-in finished).
@@ -129,14 +176,26 @@ export class TraktClient implements DeviceAuthApi {
 
     // Response interceptor for error handling and token refresh
     this.http.interceptors.response.use(
-      (response) => response,
+      (response) => {
+        // A success ends the 429 back-off, so one rate limit does not slow every later
+        // request; but only for a request sent after the latest 429. A reply to an earlier
+        // one (a parallel walk's request already in flight) says nothing about that 429.
+        if ((response.config as TrackedConfig)._traktRateLimits === this.rateLimits) {
+          this.rateLimitDelay = TRAKT_INITIAL_RATE_LIMIT_DELAY;
+        }
+        return response;
+      },
       async (error: AxiosError) => {
         const config = error.config as TrackedConfig | undefined;
 
         if (error.response?.status === 429 && config) {
           // Rate limited - increase delay and retry
-          const retryAfter = parseInt(error.response.headers['retry-after'] || String(TRAKT_DEFAULT_RETRY_AFTER));
-          this.rateLimitDelay = Math.max(this.rateLimitDelay * TRAKT_RATE_LIMIT_BACKOFF_MULTIPLIER, retryAfter * 1000);
+          this.rateLimits++;
+          const retryAfter = retryAfterSeconds(error.response.headers['retry-after']);
+          this.rateLimitDelay = Math.min(
+            Math.max(this.rateLimitDelay * TRAKT_RATE_LIMIT_BACKOFF_MULTIPLIER, retryAfter * 1000),
+            TRAKT_MAX_RETRY_AFTER * 1000
+          );
 
           console.warn(`Trakt rate limit hit. Waiting ${retryAfter}s before retry. New delay: ${this.rateLimitDelay}ms`);
 
@@ -209,19 +268,115 @@ export class TraktClient implements DeviceAuthApi {
   }
 
   /**
-   * Get user's watched movies
+   * Every film on the user's watched list, read page by page.
    */
   async getWatchedMovies(): Promise<TraktWatchedMovie[]> {
-    const response = await this.http.get<TraktWatchedMovie[]>('/sync/watched/movies');
-    return response.data;
+    return this.getAllPages<TraktWatchedMovie>('/sync/watched/movies', (item) => item.movie?.ids?.trakt);
   }
 
   /**
-   * Get user's watched shows
+   * Every show on the user's watched list, read page by page.
    */
   async getWatchedShows(): Promise<TraktWatchedShow[]> {
-    const response = await this.http.get<TraktWatchedShow[]>('/sync/watched/shows');
-    return response.data;
+    return this.getAllPages<TraktWatchedShow>('/sync/watched/shows', (item) => item.show?.ids?.trakt);
+  }
+
+  /**
+   * Read every page of a Trakt list endpoint, TRAKT_PAGE_SIZE items at a time.
+   *
+   * Trakt's OpenAPI spec documents /sync/watched/{type} as unpaginated, but live
+   * (checked 2026-12-25) it returns 100 items a page with X-Pagination-* headers.
+   * Trakt marks a paginated reply with those headers, so a first reply with no page
+   * count is the whole list, which also covers a return to the documented behaviour.
+   * Otherwise pages are read until the page count is reached or a page comes back
+   * empty. There is no "short page" stop, because Trakt may clamp `limit` below what
+   * was asked for. Every page must report the same X-Pagination-Item-Count (a
+   * removal mid-walk shifts later pages and would skip an item unseen), and the
+   * distinct items read must match it at the end. That catches one change during the
+   * walk, not every pair: a removal from a page already read plus an addition to a page
+   * still to come, between the same two requests, keeps both counts and skips an item.
+   *
+   * A failure on page 1 is thrown as it came, so callers can tell Trakt being
+   * down from a walk that broke partway. Every later problem is a
+   * TraktPagingError whose message holds only the path, pages, counts and, for a
+   * failed request, scrub()'s cleaned and shortened version of Trakt's error text.
+   *
+   * The walk is bounded: it goes on only while the page number is below a page
+   * count that may not exceed TRAKT_MAX_PAGES, and a larger count fails at once
+   * rather than after hundreds of requests a second apart.
+   */
+  private async getAllPages<T>(path: string, keyOf: (item: T) => number | undefined): Promise<T[]> {
+    const all: T[] = [];
+    const seen = new Set<number>();
+    let unkeyed = 0;
+    let previousKeys: string | undefined;
+    let itemCount: number | undefined;
+
+    for (let page = 1; ; page++) {
+      let response: AxiosResponse<unknown>;
+      try {
+        response = await this.http.get<unknown>(path, { params: { page, limit: TRAKT_PAGE_SIZE } });
+      } catch (error) {
+        if (page === 1) throw scrub(error);
+        throw new TraktPagingError(
+          `Trakt listing ${path} failed on page ${page} after ${all.length} items: ${scrub(error).message}`
+        );
+      }
+
+      const items = response.data;
+      if (!Array.isArray(items)) {
+        throw new TraktPagingError(`Trakt listing ${path} returned ${typeof items}, not a list, on page ${page}`);
+      }
+      const pageCount = paginationHeader(response, 'x-pagination-page-count', path, page);
+      if (pageCount === undefined && page > 1) {
+        throw new TraktPagingError(
+          `Trakt listing ${path} lost its pagination headers on page ${page} after ${all.length} items`
+        );
+      }
+      if (pageCount !== undefined && pageCount > TRAKT_MAX_PAGES) {
+        throw new TraktPagingError(
+          `Trakt listing ${path} reports ${pageCount} pages, more than the ${TRAKT_MAX_PAGES} this client reads`
+        );
+      }
+      const pageItemCount = paginationHeader(response, 'x-pagination-item-count', path, page);
+      if (pageItemCount !== undefined) {
+        if (itemCount !== undefined && pageItemCount !== itemCount) {
+          throw new TraktPagingError(
+            `Trakt listing ${path} changed while it was read: page ${page} reports ${pageItemCount} items, an earlier page ${itemCount}`
+          );
+        }
+        itemCount = pageItemCount;
+      }
+
+      if (items.length === 0) break;
+
+      // Items without an ID can't be compared, so they never count as a repeat.
+      const keys = (items as T[]).map(keyOf);
+      if (keys.every((key) => key !== undefined)) {
+        const pageKeys = JSON.stringify(keys);
+        if (pageKeys === previousKeys) {
+          throw new TraktPagingError(
+            `Trakt listing ${path} returned the same page twice at page ${page} (Trakt ignored the page parameter)`
+          );
+        }
+        previousKeys = pageKeys;
+      }
+      for (const key of keys) {
+        if (key === undefined) unkeyed++;
+        else seen.add(key);
+      }
+      all.push(...(items as T[]));
+
+      if (pageCount === undefined || page >= pageCount) break;
+    }
+
+    const distinct = seen.size + unkeyed;
+    if (itemCount !== undefined && distinct !== itemCount) {
+      throw new TraktPagingError(
+        `Trakt listing ${path} gave ${distinct} distinct items but reported ${itemCount}`
+      );
+    }
+    return all;
   }
 
   /**

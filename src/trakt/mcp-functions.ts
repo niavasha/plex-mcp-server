@@ -39,7 +39,8 @@ export class TraktMCPFunctions {
 
   /**
    * Get all watched movie titles from Trakt (for recommendation engine).
-   * Returns null if Trakt is not configured/authenticated.
+   * Returns null if Trakt is not configured/authenticated, or if the list could
+   * not be read in full: a partial list would pass off unread films as unwatched.
    */
   async getWatchedMovieTitles(): Promise<Array<{ title: string; year: number; plays: number }> | null> {
     try {
@@ -50,7 +51,12 @@ export class TraktMCPFunctions {
         year: item.movie.year,
         plays: item.plays,
       }));
-    } catch {
+    } catch (error) {
+      // The caller then recommends from Plex alone, so say why on stderr. Trakt
+      // client errors carry only a scrubbed message: never a token, and Trakt's own
+      // text only with control characters removed and its length capped.
+      const reason = error instanceof Error ? error.message : String(error);
+      console.error(`Trakt watched films unavailable for recommendations: ${reason}`);
       return null;
     }
   }
@@ -337,8 +343,10 @@ export class TraktMCPFunctions {
           shows: {
             count: watchedShows.length,
             items: watchedShows.slice(0, TRAKT_PREVIEW_LIMIT).map(item => {
-              const totalEpisodes = item.seasons.reduce((sum, season) => 
-                sum + season.episodes.length, 0);
+              // Trakt stopped sending `seasons` here, so the count is unknown (null) unless it does.
+              const totalEpisodes = Array.isArray(item.seasons)
+                ? item.seasons.reduce((sum, season) => sum + season.episodes.length, 0)
+                : null;
               return {
                 title: item.show.title,
                 year: item.show.year,
