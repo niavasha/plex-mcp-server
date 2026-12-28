@@ -9,6 +9,12 @@
     "plex-trakt-server": "build/plex-trakt-server.js",
     "plex-arr-server": "build/plex-arr-server.js"
   },
+  "files": [
+    "build/**/*.js",
+    "build/**/*.d.ts",
+    "!build/__tests__/",
+    "CHANGELOG.md"
+  ],
   "repository": {
     "type": "git",
     "url": "https://github.com/niavasha/plex-mcp-server.git"
@@ -30,7 +36,9 @@
     "start:arr": "node build/plex-arr-server.js",
     "dev:arr": "tsx src/plex-arr-server.ts",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "clean": "node -e \"require('node:fs').rmSync('build', { recursive: true, force: true })\"",
+    "prepublishOnly": "npm run clean && npm run build && vitest run src/__tests__/package-contents.test.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

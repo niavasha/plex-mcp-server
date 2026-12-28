@@ -86,6 +86,13 @@ jobs:
       - name: Run tests
         run: npm test
 
+      # The check `npm publish` runs first (the prepublishOnly script): rebuild
+      # build/ from scratch, then refuse anything the package must not hold or
+      # any uncommitted source. Running it here proves it passes on a runner
+      # before a release depends on it.
+      - name: Check the package as npm publish would
+        run: npm run prepublishOnly
+
   # A push of N commits fires one workflow run, against the head SHA only, so
   # every commit between the previous head and the new one lands on main having
   # never been compiled or tested. That is invisible until someone bisects and

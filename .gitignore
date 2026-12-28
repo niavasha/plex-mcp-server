@@ -71,6 +71,9 @@ jspm_packages/
 .env.test.local
 .env.production.local
 .env.local
+# Any other .env variant (e.g. sed backups like .env.bak) can hold live secrets
+.env.*
+!.env.example
 
 # parcel-bundler cache (https://parceljs.org/)
 .cache
@@ -128,6 +131,12 @@ dist
 *.swp
 *.swo
 *~
+# Backup copies (README.md.bak, client.ts.bak2) can hold old secrets or stale code
+*.bak
+*.bak[0-9]
+*.bak[0-9][0-9]
+# .env copies without a dot (.env-bak, .env_old, .env2, Finder's ".env copy")
+.env[-_ 0-9~]*
 
 # OS generated files
 .DS_Store

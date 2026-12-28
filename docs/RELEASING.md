@@ -54,6 +54,45 @@ with a `workflow_dispatch` trigger — true for every tag cut after that change.
 **If you ever move the publish to a different workflow file, update the trusted
 publisher on npmjs.com to match, or releases will silently stop reaching npm.**
 
+### What goes in the package
+
+The `files` list in `package.json` is an allowlist: the `.js` and `.d.ts`
+files under `build/`, without the compiled tests, plus `CHANGELOG.md`. Before
+the list existed, a publish run by hand from a working checkout would have
+uploaded `.env` backups, `tmp/` scratch files (signed-in Trakt tokens among
+them) and whole git worktrees. None of the published versions holds any of
+these.
+
+The list alone is not enough. npm always adds `package.json` and any top-level
+file whose name starts with `README`, `LICENSE`, `LICENCE` or `COPYING`, so a
+backup such as `README.md.bak` would ship. And any `.js` or `.d.ts` file under
+`build/` ships, whatever it holds: output of deleted source, of another branch,
+or of a source file that was never committed.
+
+So `npm publish` runs the `prepublishOnly` script first. It deletes `build/`,
+rebuilds it from `src/` and runs `src/__tests__/package-contents.test.ts`,
+which lists the package with `npm pack --dry-run` and stops the publish unless
+all of these hold:
+
+- every file is one of the standard documents or compiled output;
+- the compiled files are exactly those produced by the source git tracks, so a
+  gitignored file under `src/` (such as `src/exports/x.ts`) cannot ship;
+- the source, `package.json`, the lockfile and the documents are all committed.
+
+If it stops a publish, deal with the file it names (delete a stray backup, or
+commit or remove the source change) and publish again. CI's Build & Test job
+runs `npm run prepublishOnly` on every pull request, so the full check is
+proven on a runner before a release depends on it. Within the ordinary test
+run, the same file checks only the first point and, once `build/` exists, that
+every compiled file in it is packed, so a `files` list that packs too little
+fails there too.
+
+npm skips `prepublishOnly` in two cases: when scripts are turned off
+(`npm publish --ignore-scripts`, or `ignore-scripts=true` in an `.npmrc`), and
+when you publish a tarball rather than the folder (`npm publish <file>.tgz`,
+for example after `npm pack`). If you ever publish either way, run
+`npm run prepublishOnly` yourself first, and pack only after it passes.
+
 ## Merge strategy — this matters
 
 | PR source | Strategy | Why |
