@@ -1,5 +1,7 @@
 # Trakt.tv Integration Architecture Design
 
+> **Sign-in superseded (2026-12-25).** The out-of-band OAuth flow, the Client Secret and `TRAKT_REDIRECT_URI` described below were replaced by device-code sign-in with the Client ID alone, with renewed tokens saved to a token file. See [the device sign-in design](superpowers/specs/2026-12-25-trakt-device-sign-in-design.md) and the [setup guide](trakt-setup-guide.md). The rest of this document is kept as the original design record.
+
 ## Overview
 
 This document outlines the design for integrating Trakt.tv sync capabilities into the Plex MCP Server, enabling advanced statistics, cross-platform synchronization, and enhanced recommendations.

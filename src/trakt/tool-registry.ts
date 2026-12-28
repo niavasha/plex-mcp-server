@@ -3,19 +3,46 @@
  * Reuses ToolRegistry class from plex/tool-registry.ts.
  */
 
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { ToolRegistry } from "../plex/tool-registry.js";
 import { TraktMCPFunctions } from "./mcp-functions.js";
 import { formatToolPayload } from "../shared/output-format.js";
+import type { TransportMode } from "../shared/transport.js";
 
-export function createTraktToolRegistry(traktFunctions: TraktMCPFunctions): ToolRegistry {
+type ToolHandler = Parameters<ToolRegistry["register"]>[1];
+
+/**
+ * HTTP mode has no client authentication, so anyone who can reach it could sign
+ * the server into their own Trakt account, and the token file would keep that
+ * for every session. Sign-in over HTTP is therefore opt-in.
+ */
+function guardHttpSignIn(transport: TransportMode, handler: ToolHandler): ToolHandler {
+  return async (args, signal) => {
+    if (transport === "http" && process.env.TRAKT_ALLOW_HTTP_SIGN_IN !== "true") {
+      throw new McpError(
+        ErrorCode.InvalidRequest,
+        "Trakt sign-in over HTTP is disabled. Enable with TRAKT_ALLOW_HTTP_SIGN_IN=true"
+      );
+    }
+    return handler(args, signal);
+  };
+}
+
+export function createTraktToolRegistry(
+  traktFunctions: TraktMCPFunctions,
+  opts: { transport?: TransportMode } = {}
+): ToolRegistry {
   const registry = new ToolRegistry();
+  const transport = opts.transport ?? "stdio";
 
-  registry.register("trakt_authenticate", (args) =>
-    traktFunctions.traktAuthenticate(args.state as string | undefined).then(wrapResponse)
+  registry.register(
+    "trakt_authenticate",
+    guardHttpSignIn(transport, () => traktFunctions.traktAuthenticate().then(wrapResponse))
   );
 
-  registry.register("trakt_complete_auth", (args) =>
-    traktFunctions.traktCompleteAuth(args.code as string).then(wrapResponse)
+  registry.register(
+    "trakt_complete_auth",
+    guardHttpSignIn(transport, () => traktFunctions.traktCompleteAuth().then(wrapResponse))
   );
 
   registry.register("trakt_get_auth_status", () =>

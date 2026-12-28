@@ -19,6 +19,8 @@ import { DEFAULT_LIMITS, isMutativeOpsEnabled, PLEX_MUTATIVE_OPS_ENV_VAR, PLEX_O
  */
 type ToolHandler = (args: Record<string, unknown>, signal?: AbortSignal) => Promise<MCPResponse>;
 type TraktStatsProvider = {
+  /** Trakt is configured and holds tokens (from its token file or the environment). */
+  hasTraktSignIn(): boolean;
   traktGetUserStats(): Promise<Record<string, unknown>>;
   getWatchedMovieTitles(): Promise<Array<{ title: string; year: number; plays: number }> | null>;
 };
@@ -229,7 +231,9 @@ export function createPlexToolRegistry(tools: PlexTools, options: ToolRegistryOp
     // recommendations must not inherit its ratings or watched movies.
     const forOwner = userId === undefined || userId === PLEX_OWNER_ACCOUNT_ID;
 
-    if (forOwner && options.traktFunctions && process.env.TRAKT_ACCESS_TOKEN) {
+    // Signed in means "holds tokens", wherever they came from: after a device sign-in
+    // they live only in the token file, never in TRAKT_ACCESS_TOKEN.
+    if (forOwner && options.traktFunctions?.hasTraktSignIn()) {
       try {
         // Fetch Trakt rating distribution for quality bias
         const statsResult = await options.traktFunctions.traktGetUserStats();

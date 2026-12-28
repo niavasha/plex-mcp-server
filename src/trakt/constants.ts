@@ -3,7 +3,8 @@
  */
 
 export const DEFAULT_TRAKT_API_URL = "https://api.trakt.tv";
-export const TRAKT_OAUTH_URL = "https://api.trakt.tv/oauth/authorize";
+/** Every OAuth route (device code, device token, token refresh) lives here, not on the API host. */
+export const TRAKT_AUTH_URL = "https://auth.trakt.tv";
 export const TRAKT_API_TIMEOUT = 10000;
 export const TRAKT_INITIAL_RATE_LIMIT_DELAY = 1000;
 export const TRAKT_DEFAULT_RETRY_AFTER = 60;

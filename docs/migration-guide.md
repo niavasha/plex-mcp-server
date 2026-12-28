@@ -25,8 +25,7 @@ In v1.1.0, the three separate server entry points have been merged into a single
         "PLEX_TOKEN": "your_plex_token_here",
         "SONARR_API_KEY": "optional",
         "RADARR_API_KEY": "optional",
-        "TRAKT_CLIENT_ID": "optional",
-        "TRAKT_CLIENT_SECRET": "optional"
+        "TRAKT_CLIENT_ID": "optional"
       }
     }
   }
