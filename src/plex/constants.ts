@@ -87,6 +87,7 @@ export const DEFAULT_LIMITS = {
   searchMedia: 500,
   exportPageSize: 500,
   recommendations: 10,
+  ratedItems: 500,
 } as const;
 
 // Recommendation engine constants

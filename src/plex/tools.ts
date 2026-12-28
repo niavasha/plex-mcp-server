@@ -71,6 +71,21 @@ function jsonResponse(data: unknown): MCPResponse {
   return { content: [{ type: "text", text: formatToolPayload(data, 2) }] };
 }
 
+/**
+ * Helper: the token owner's own rating of an item, 0-10, or null when they have not rated it.
+ * Plex leaves userRating out for unrated items; it is distinct from `rating` and
+ * `audienceRating`, which are the critic and audience scores from the metadata agent.
+ */
+function userRatingOf(item: Record<string, unknown>): number | null {
+  const value = item.userRating;
+  if (value === undefined || value === null || value === "") return null;
+  const rating = Number(value);
+  return Number.isFinite(rating) ? rating : null;
+}
+
+/** Item kinds get_rated_items lists by default. Seasons are included: Plex apps rate the season, not the show, when a show has a single season. */
+const RATED_ITEM_DEFAULT_TYPES = ["movie", "show", "season"] as const;
+
 /** Helper: "/library/metadata/32820" -> "32820"; undefined for any other shape. */
 function ratingKeyFromKey(key: unknown): string | undefined {
   return typeof key === "string" ? key.match(/^\/library\/metadata\/(\d+)$/)?.[1] : undefined;
@@ -751,6 +766,11 @@ export class PlexTools {
         year: item.year,
         summary: item.summary,
         rating: item.rating,
+        audienceRating: item.audienceRating,
+        // The token owner's own rating (0-10). null, not 0, when they have not rated it:
+        // Plex omits the field then, and a watched item is not a liked one.
+        userRating: userRatingOf(item),
+        lastRatedAt: item.lastRatedAt,
         duration: item.duration,
         genres: (item.Genre as Array<{ tag: string }> | undefined)?.map((g) => g.tag) || [],
         actors: (item.Role as Array<{ tag: string }> | undefined)?.map((r) => r.tag) || [],
@@ -762,6 +782,85 @@ export class PlexTools {
         viewCount: item.viewCount,
         lastViewedAt: item.lastViewedAt,
       },
+    });
+  }
+
+  /**
+   * Lists the items the token owner has rated themselves, highest rating first.
+   * Plex filters on userRating server-side (`userRating>>=0` means "rated above 0");
+   * items are checked again here, so an unrated item never shows up even if a server
+   * ignores the filter.
+   */
+  async getRatedItems(
+    libraryKey?: string,
+    type?: string,
+    limit: number = DEFAULT_LIMITS.ratedItems
+  ): Promise<MCPResponse> {
+    if (libraryKey) validatePlexId(libraryKey, "libraryKey");
+    if (type) this.client.getPlexTypeId(type); // rejects unknown types before any request
+
+    const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : DEFAULT_LIMITS.ratedItems;
+    const wantedTypes: readonly string[] = type ? [type] : RATED_ITEM_DEFAULT_TYPES;
+
+    const sectionsData = await this.client.makeRequest("/library/sections");
+    const sections = (
+      ((validatePlexMediaContainer(sectionsData).MediaContainer as Record<string, unknown> | undefined)
+        ?.Directory as Record<string, unknown>[] | undefined) ?? []
+    ).filter((section) => !libraryKey || String(section.key) === libraryKey);
+
+    if (libraryKey && sections.length === 0) {
+      throw new McpError(ErrorCode.InvalidRequest, `Library not found: ${libraryKey}`);
+    }
+
+    // A movie library holds movies; a show library holds shows, seasons and episodes.
+    const typesInSection = (sectionType: unknown): string[] =>
+      sectionType === "movie"
+        ? wantedTypes.filter((t) => t === "movie")
+        : sectionType === "show"
+          ? wantedTypes.filter((t) => t === "show" || t === "season" || t === "episode")
+          : [];
+
+    const rated: Record<string, unknown>[] = [];
+    for (const section of sections) {
+      for (const itemType of typesInSection(section.type)) {
+        const items = await this.client.fetchAllPages(`/library/sections/${section.key}/all`, {
+          type: this.client.getPlexTypeId(itemType),
+          "userRating>>": 0,
+        });
+        for (const item of items) {
+          const userRating = userRatingOf(item);
+          if (userRating === null) continue;
+          rated.push({
+            ratingKey: item.ratingKey,
+            title: item.title,
+            type: item.type,
+            ...showContext(item),
+            year: item.year,
+            library: section.title,
+            userRating,
+            lastRatedAt: item.lastRatedAt,
+            rating: item.rating,
+            audienceRating: item.audienceRating,
+          });
+        }
+      }
+    }
+
+    rated.sort(
+      (a, b) =>
+        (b.userRating as number) - (a.userRating as number) ||
+        (Number(b.lastRatedAt) || 0) - (Number(a.lastRatedAt) || 0)
+    );
+
+    return jsonResponse({
+      types: wantedTypes,
+      libraryKey: libraryKey || "all",
+      totalRated: rated.length,
+      limit: safeLimit,
+      items: rated.slice(0, safeLimit),
+      note:
+        "userRating is the token owner's own rating (0-10, 2 per star). rating and audienceRating are " +
+        "critic and audience scores from the metadata agent, not the user's opinion. Unrated items are not listed.",
     });
   }
 

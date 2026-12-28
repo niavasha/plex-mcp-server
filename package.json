@@ -1,7 +1,7 @@
 {
   "name": "plex-mcp-server",
   "version": "2.1.0",
-  "description": "Unified MCP server for Plex, Sonarr, Radarr, and Trakt — 54 AI tools for managing your media library with personalized recommendations (66 with write operations enabled)",
+  "description": "Unified MCP server for Plex, Sonarr, Radarr, and Trakt — 55 AI tools for managing your media library with personalized recommendations (67 with write operations enabled)",
   "type": "module",
   "main": "build/plex-mcp-server.js",
   "bin": {
