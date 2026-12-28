@@ -2,6 +2,39 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.2.0](https://github.com/niavasha/plex-mcp-server/compare/v2.1.0...v2.2.0) (2026-12-28)
+
+
+### Added
+
+* **trakt:** device sign-in tools, HTTP guard, no tokens in output ([b8bd4aa](https://github.com/niavasha/plex-mcp-server/commit/b8bd4aaf29ab888735eb61470fbdf7257591f52e))
+* **trakt:** device-code sign-in runner ([5b993e6](https://github.com/niavasha/plex-mcp-server/commit/5b993e60f9dc18b43d83e9ef0a6abc632ed6fd4c))
+* **trakt:** device-code sign-in without the client secret ([0779bca](https://github.com/niavasha/plex-mcp-server/commit/0779bca8d4047ed03f39627026144d59bee13c63))
+* **trakt:** single-flight refresh on auth.trakt.tv without the client secret ([f1e4cde](https://github.com/niavasha/plex-mcp-server/commit/f1e4cded026d83f4e60484d6a6ee6f7476a7c0fe))
+* **trakt:** token store and process-wide token holder ([30cd586](https://github.com/niavasha/plex-mcp-server/commit/30cd5862d0b7f54d1b7ed9a5721c7f95c5fe0f36))
+
+
+### Fixed
+
+* **deps:** bump @modelcontextprotocol/sdk ([#275](https://github.com/niavasha/plex-mcp-server/issues/275)) ([c94e8b6](https://github.com/niavasha/plex-mcp-server/commit/c94e8b6d668d4cbe769fbd11441a3e7f4423262a))
+* **deps:** bump axios ([#268](https://github.com/niavasha/plex-mcp-server/issues/268)) ([2ef3729](https://github.com/niavasha/plex-mcp-server/commit/2ef3729269884f6d2b1ab4402356a7c49f199a61))
+* **deps:** bump hono from 4.13.19 to 4.13.28 ([#279](https://github.com/niavasha/plex-mcp-server/issues/279)) ([318a6c1](https://github.com/niavasha/plex-mcp-server/commit/318a6c1f6d25c79811f2deeac64af4b6f9447e1d))
+* **package:** publish only compiled output, and check the folder before every publish ([69dcb4a](https://github.com/niavasha/plex-mcp-server/commit/69dcb4ae094ff82094b5725a198192851bdd0548))
+* **package:** publish only compiled output, and check the folder before every publish ([9b34166](https://github.com/niavasha/plex-mcp-server/commit/9b34166767530f0c38153972e0fca60a500853aa))
+* **trakt:** final-review fixes for device sign-in ([c0cb821](https://github.com/niavasha/plex-mcp-server/commit/c0cb8217f6b1ef476eee45c9dd64dbeed5ec6d93))
+* **trakt:** keep request waits normal; only the sign-in loop's wait is unref'd ([9777e8f](https://github.com/niavasha/plex-mcp-server/commit/9777e8f3fad90bff438ca02797709bac23e38e4d))
+* **trakt:** read every page of the watched lists and stop trakt_sync_from_trakt crashing on shows ([cfca051](https://github.com/niavasha/plex-mcp-server/commit/cfca051898b381c48780ab78cd4b308d91c66e0f))
+* **trakt:** read every page of the watched lists and stop trakt_sync_from_trakt crashing on shows ([72b4f56](https://github.com/niavasha/plex-mcp-server/commit/72b4f5698c124acf85c399e5ce4916753c1275e2))
+
+
+### Documentation
+
+* design for Trakt device-code sign-in without the client secret ([bc60803](https://github.com/niavasha/plex-mcp-server/commit/bc60803ea66611d9210afb803e548406666d172c))
+* design updates from review ([75a16d7](https://github.com/niavasha/plex-mcp-server/commit/75a16d78ca2789cb57e36e28d19d7b73f6c3574d))
+* record the token-reuse probe result (no lock file needed) ([1959a04](https://github.com/niavasha/plex-mcp-server/commit/1959a04a1e43744b0a50413ba2e3803fcbd31d4d))
+* sign-out steps, Docker volume and token-file trust ([a9d9a2a](https://github.com/niavasha/plex-mcp-server/commit/a9d9a2ada4982cb5a2a65f198b32e964778ac81e))
+* Trakt device sign-in replaces the client secret ([d7e58aa](https://github.com/niavasha/plex-mcp-server/commit/d7e58aa9fadc9c57313b9c0a9295c84ab076677d))
+
 ## [2.1.0](https://github.com/niavasha/plex-mcp-server/compare/v2.0.0...v2.1.0) (2026-12-05)
 
 
