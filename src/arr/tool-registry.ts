@@ -81,6 +81,14 @@ export function createArrToolRegistry(arrFunctions: ArrMCPFunctions): ToolRegist
     arrFunctions.sonarrDeleteTag({ id: args.id as number }).then(wrapResponse)
   );
 
+  registry.register("sonarr_delete_series", (args) =>
+    arrFunctions.sonarrDeleteSeries({
+      id: args.id as number,
+      deleteFiles: args.deleteFiles as boolean | undefined,
+      addImportListExclusion: args.addImportListExclusion as boolean | undefined,
+    }).then(wrapResponse)
+  );
+
   // ──── Radarr tools ────
 
   registry.register("radarr_get_movies", (args) =>
@@ -148,6 +156,14 @@ export function createArrToolRegistry(arrFunctions: ArrMCPFunctions): ToolRegist
 
   registry.register("radarr_delete_tag", (args) =>
     arrFunctions.radarrDeleteTag({ id: args.id as number }).then(wrapResponse)
+  );
+
+  registry.register("radarr_delete_movie", (args) =>
+    arrFunctions.radarrDeleteMovie({
+      id: args.id as number,
+      deleteFiles: args.deleteFiles as boolean | undefined,
+      addImportListExclusion: args.addImportListExclusion as boolean | undefined,
+    }).then(wrapResponse)
   );
 
   // ──── Cross-service tools ────

@@ -133,8 +133,8 @@ describe("safe-by-default classification", () => {
     }
   });
 
-  it("marks tag deletion as destructive", () => {
-    for (const name of ["sonarr_delete_tag", "radarr_delete_tag"]) {
+  it("marks tag, series and movie deletion as destructive", () => {
+    for (const name of ["sonarr_delete_tag", "radarr_delete_tag", "sonarr_delete_series", "radarr_delete_movie"]) {
       expect(byName.get(name)?.readOnlyHint, name).toBe(false);
       expect(byName.get(name)?.destructiveHint, name).toBe(true);
     }
